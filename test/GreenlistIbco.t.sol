@@ -29,6 +29,8 @@ import {MockPoolManager} from "./mocks/MockPoolManager.sol";
 /// @dev Short env-style windows: green rides packed timing slot [0] (the
 ///      old predeposit slot), open rides the factory's openWindowSec leg —
 ///      exactly the knobs DeployPSP's PSP_GREEN_SEC / PSP_OPEN_SEC set.
+///      Rules v4: the factory cooldown is 0 here — freeze + rebirth fire
+///      right after detonate, keeping the harness flow as fast as v3.
 /// @dev floor(500 mixETH / 3) — the green cap for a three-entry csv.
 uint256 constant GREEN_CAP_3 = 166_666_666_666_666_666_666;
 uint256 constant GREEN_SEC = 120;
@@ -79,6 +81,7 @@ abstract contract GreenlistIbcoBase is Test {
             address(this) // deployerCutTo
         );
         factory.setOpenWindow(uint64(OPEN_SEC));
+        factory.setCooldownWindow(0); // rules v4 harness: instant freeze
         factory.configureSineV3(75_000_000_000_000);
     }
 
@@ -108,8 +111,8 @@ abstract contract GreenlistIbcoBase is Test {
         vm.stopPrank();
     }
 
-    /// @dev Rootless green deposit — valid only for previous-round holders
-    ///      (the frozen PSP holder map is their proof).
+    /// @dev Rootless green deposit — valid only for previous-round survivors
+    ///      (the frozen survivor map IS their proof; empty proof expected).
     function _greenRootless(RoundController c, address who, uint256 amt) internal {
         vm.startPrank(who);
         mixETH.approve(address(c), amt);
@@ -146,9 +149,20 @@ abstract contract GreenlistIbcoBase is Test {
         c.launchPooledBuy();
     }
 
+    /// @dev Rules v4 rebirth: detonate (flatten + mark, NO spawn), then the
+    ///      permissionless cooldown-end chain — freezeSurvivors, reserve,
+    ///      three birth steps. Cooldown is 0 in this harness, so the chain
+    ///      fires at detonation time +1.
     function _detonate(PSPFactory.Round memory r) internal returns (PSPFactory.Round memory next) {
         vm.warp(r.hook.detonationAt() + 1);
         r.controller.detonate();
+        PSPStaker staker = r.controller.staker();
+        vm.warp(r.controller.cooldownEnd());
+        staker.freezeSurvivors();
+        factory.reserveSpawn(factory.currentRoundId());
+        factory.birthStep();
+        factory.birthStep();
+        factory.birthStep();
         next = factory.getRound(factory.currentRoundId());
     }
 
@@ -169,7 +183,7 @@ abstract contract GreenlistIbcoBase is Test {
 
     /// @dev Claim and drain to the wallet's own ERC20 balance — the staker
     ///      parks claimed PSP at its own address, and only a withdrawal
-    ///      makes the WALLET a PSP holder for the frozen greenlist.
+    ///      during the cooldown clears survivor status (rules v4).
     function _claimAndWithdraw(RoundController c, address who) internal {
         vm.prank(who);
         c.claimPredepositPSP();
@@ -576,12 +590,14 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         assertEq(c.openPSPSnapshot(), 0);
     }
 
-    /// @dev The frozen holder map is the next round's greenlist: genesis
-    ///      claimants who withdrew, curve buyers, and a wallet that
-    ///      transferred everything away pre-detonation (NOT greenlisted).
-    ///      Round-2 non-participants are absent from round 3's greenlist.
-    function test_RebirthGreenlist_IsTheFrozenHolderMap_PreviousRoundOnly() public {
-        // ── round 1: csv-less genesis, mixed holder origins ──
+    /// @dev Rules v4: the frozen SURVIVOR map is the next round's greenlist —
+    ///      staked positions that lived through detonation. Claimed-and-parked
+    ///      genesis shares count (they ARE live positions); a wallet that
+    ///      withdrew everything pre-detonation, loose-PSP holders, and
+    ///      cooldown exiters do not. Round-2 non-participants are absent
+    ///      from round 3's greenlist.
+    function test_RebirthGreenlist_IsTheFrozenSurvivorMap_PreviousRoundOnly() public {
+        // ── round 1: csv-less genesis, mixed position origins ──
         PSPFactory.Round memory r1 = _deployRound(csvEmpty);
         RoundController c1 = r1.controller;
         _open(c1, alice, 10e18);
@@ -589,35 +605,49 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         vm.warp(c1.predepositStartTime() + OPEN_SEC);
         _launchOwner(c1);
 
-        _claimAndWithdraw(c1, alice); // holder via genesis claim + withdrawal
+        // alice claims and KEEPS the position staked — survivor
+        vm.prank(alice);
+        c1.claimPredepositPSP();
+        // bob claims, then exits fully pre-detonation — not a survivor
         vm.prank(bob);
-        c1.claimPredepositPSP(); // PSP parked in the staker: NOT a holder
+        c1.claimPredepositPSP();
+        PSPStaker staker1 = c1.staker();
+        uint256 bobId = staker1.primaryOf(bob);
+        vm.prank(bob);
+        staker1.requestWithdraw(bobId);
+        skip(c1.VEST_DURATION() + 1);
+        vm.prank(bob);
+        staker1.withdraw(bobId);
 
-        // holders via curve buys
+        // carol buys on the curve and STAKES the bag — survivor
         uint256 tp = r1.hook.ticketPrice();
         _buy(r1, carol, tp * 3);
+        PSPToken tok1 = PSPToken(address(r1.token));
+        vm.startPrank(carol);
+        tok1.approve(address(staker1), type(uint256).max);
+        staker1.lock(tok1.balanceOf(carol));
+        vm.stopPrank();
+        // erin buys on the curve but never stakes — loose PSP is not a position
         _buy(r1, erin, tp * 3);
-        // erin dumps everything pre-detonation: holder[erin] clears
-        // (balance read BEFORE the prank — a staticcall would eat it)
-        uint256 erinBag = PSPToken(address(r1.token)).balanceOf(erin);
-        vm.prank(erin);
-        PSPToken(address(r1.token)).transfer(carol, erinBag);
 
-        PSPStaker staker1 = c1.staker();
-        assertTrue(PSPToken(address(r1.token)).holder(alice));
-        assertTrue(PSPToken(address(r1.token)).holder(carol));
-        assertTrue(PSPToken(address(r1.token)).holder(address(staker1)), "staked PSP counts");
-        assertFalse(PSPToken(address(r1.token)).holder(bob), "parked genesis share is not held");
-        assertFalse(PSPToken(address(r1.token)).holder(erin), "transferred away");
+        assertTrue(staker1.survivor(alice), "parked genesis share IS a live position");
+        assertFalse(staker1.survivor(bob), "withdrew everything pre-detonation");
+        assertTrue(staker1.survivor(carol), "staked curve bag");
+        assertFalse(staker1.survivor(erin), "loose PSP never staked");
+        assertEq(staker1.survivorCount(), 2);
 
-        // ── detonate: the map freezes and becomes round 2's greenlist ──
+        // ── detonate + cooldown end: the survivor map freezes and becomes
+        //    round 2's greenlist ──
+        // a csv set for the rebirth is IGNORED (round-1 only, rules v4)
+        address[] memory stooge = new address[](1);
+        stooge[0] = dave;
+        factory.setNextGreenlist(Greenlist.rootOf(stooge), 1);
         PSPFactory.Round memory r2 = _detonate(r1);
-        assertTrue(PSPToken(address(r1.token)).holdersFrozen(), "map frozen at detonation");
-        uint256 n2 = PSPToken(address(r1.token)).holderCount();
-        assertEq(r2.controller.GREEN_PER_WALLET(), 500e18 / n2, "500/N over frozen holders");
-        assertEq(address(r2.controller.PREV_TOKEN()), address(r1.token));
+        assertTrue(staker1.survivorsFrozen(), "map frozen at cooldown end");
+        assertEq(r2.controller.GREEN_PER_WALLET(), 500e18 / 2, "500/N over frozen survivors");
+        assertEq(address(r2.controller.PREV_STAKER()), address(staker1));
 
-        // rootless entries: holders pass with NO proof at all
+        // rootless entries: survivors pass with NO proof at all
         _greenRootless(r2.controller, alice, 10e18);
         _greenRootless(r2.controller, carol, 10e18);
         vm.startPrank(bob);
@@ -630,12 +660,25 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         vm.expectRevert(RoundController.NotGreenlisted.selector);
         r2.controller.predepositGreen(10e18, new bytes32[](0));
         vm.stopPrank();
+        vm.startPrank(dave);
+        mixETH.approve(address(r2.controller), 10e18);
+        vm.expectRevert(RoundController.NotGreenlisted.selector);
+        r2.controller.predepositGreen(10e18, Greenlist.proofOf(stooge, dave));
+        vm.stopPrank();
+
+        // the survived ledger: alice and carol each counted once for round 2
+        assertEq(factory.survivedRounds(alice), 1, "alice survived once");
+        assertEq(factory.survivedRounds(carol), 1, "carol survived once");
+        _greenRootless(r2.controller, alice, 1e18); // second deposit: no double bump
+        assertEq(factory.survivedRounds(alice), 1, "one bump per round");
+        assertEq(factory.survivedLastRoundIn(alice), 2);
 
         // ── round 2 plays out with alice only, then dies ──
         vm.warp(r2.controller.predepositStartTime() + GREEN_SEC + OPEN_SEC);
         vm.prank(rando);
         r2.controller.launchPooledBuy();
-        _claimAndWithdraw(r2.controller, alice); // alice holds round-2 PSP
+        vm.prank(alice);
+        r2.controller.claimPredepositPSP(); // alice holds a live round-2 position
 
         PSPFactory.Round memory r3 = _detonate(r2);
         _assertRound3GreenlistIsRound2Only(r2, r3);
@@ -646,16 +689,16 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         PSPFactory.Round memory r2,
         PSPFactory.Round memory r3
     ) internal {
-        // the greenlist is PREVIOUS-ROUND-ONLY: round-1 holders who skipped
-        // round 2 (bob, carol, erin never touched token 2) are out
-        PSPToken tok2 = PSPToken(address(r2.token));
-        assertTrue(tok2.holder(alice));
-        assertFalse(tok2.holder(bob), "round-1 play does not carry into round 3");
-        assertFalse(tok2.holder(carol));
-        assertFalse(tok2.holder(erin));
-        assertEq(r3.controller.GREEN_PER_WALLET(), 500e18 / tok2.holderCount());
+        // the greenlist is PREVIOUS-ROUND-ONLY: round-1 survivors who skipped
+        // round 2 (carol never held a round-2 position) are out
+        PSPStaker staker2 = r2.controller.staker();
+        assertTrue(staker2.survivor(alice));
+        assertFalse(staker2.survivor(carol), "round-1 play does not carry into round 3");
+        assertEq(r3.controller.GREEN_PER_WALLET(), 500e18 / 1, "N = 1 survivor");
+        assertEq(factory.survivedRounds(alice), 1, "one counted survival so far");
 
         _greenRootless(r3.controller, alice, 10e18);
+        assertEq(factory.survivedRounds(alice), 2, "green deposit in round 3 bumps again");
         vm.startPrank(carol);
         mixETH.approve(address(r3.controller), 10e18);
         vm.expectRevert(RoundController.NotGreenlisted.selector);

@@ -9,7 +9,8 @@
 #   genesis deployRound (composed reserve+birth)
 #   → predeposit ×2 → launch → round-1 buy → claims
 #   → warp past detonationAt → detonate (permissionless rando)
-#     [mark + RESERVE + BIRTH inside the one detonate tx]
+#     [halt + flatten + mark — rules v4: birth moved past the cooldown]
+#   → cooldown end → freezeSurvivors → reserveSpawn → 3× birthStep
 #   → verify round 2 landed on the reserved addresses
 #   → round-2 buy via PSPZapIn                         [round-2 ALIVE]
 #
@@ -102,6 +103,7 @@ echo "▪ DeployPSP (PSP_ANVIL=1 PSP_CURVE=$CURVE)"
 DEPLOY_LOG=/tmp/psp-e2e-deploy.log
 PSP_ANVIL=1 PSP_CURVE="$CURVE" \
 PSP_GREEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_VEST_SEC=$VEST_SEC \
+PSP_COOLDOWN_SEC=0 \
 PSP_WALLET_CAP_MIX=10 \
   forge script DeployPSP --rpc-url "$RPC" --broadcast --private-key "$K_OWNER" 2>&1 | tee "$DEPLOY_LOG" >/dev/null
 FACTORY=$(grep -o 'factory: 0x[0-9a-fA-F]*' "$DEPLOY_LOG" | tail -1 | awk '{print $2}')
@@ -181,13 +183,23 @@ done
 [ -n "$DET_TX" ] && [ "$DET_TX" != "null" ] || { echo "✗ detonate never landed"; cat /tmp/psp-e2e-det-err.log; exit 1; }
 receipt "detonate→halt+flatten+mark (rando)" "$DET_TX"
 
-# AUD-3 rebirth: under a production per-tx gas cap (~2^24 on Base Sepolia)
-# gasleft() can never exceed detonate's 30M composed-spawn threshold, so the
-# successor is NEVER born inside the detonate tx on-chain. Anyone completes it
-# permissionlessly: reserveSpawn + 3× birthStep. Drive exactly that here —
-# this is the real production rebirth path (2026-09-22). The bounded entropy
-# mine in reserveSpawn cheap-fails per block, so retry with fresh entropy
-# (same pattern as the detonate loop above) under a generous gas cap.
+# ── 6b. THE COOLDOWN (rules v4): detonation no longer births the successor —
+# positions exit freely until flatTime + COOLDOWN_DURATION, then anyone
+# freezes the survivor map (this round's greenlist for round 2) and the
+# rebirth chain runs. The drive's deploy sets PSP_COOLDOWN_SEC=0 on anvil
+# (instant freeze) — on a real cooldown, warp to cooldownEnd first.
+R1_STAKER=$(cast call "$R1_CTRL" "stakerAddress()(address)" --rpc-url "$RPC" | awk '{print $1}')
+COOLDOWN_END=$(cast call "$R1_CTRL" "cooldownEnd()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+NOW=$(cast block latest --rpc-url "$RPC" -j | jq -r .timestamp)
+if [ "$NOW" -lt "$COOLDOWN_END" ]; then
+  warp_to "$COOLDOWN_END"
+fi
+send "R1 freezeSurvivors (permissionless)" "$K_RANDO" "$R1_STAKER" "freezeSurvivors()"
+
+# AUD-3 rebirth (rules v4): detonate NEVER births — the successor arrives
+# after the cooldown via freezeSurvivors + reserveSpawn + 3× birthStep, all
+# permissionless. The bounded entropy mine in reserveSpawn cheap-fails per
+# block, so retry with fresh entropy under a generous gas cap.
 RES_TX=""
 for i in $(seq 1 20); do
   RES_TX=$(cast send "$FACTORY" "reserveSpawn(uint256)" 1 --gas-limit 15000000 \
@@ -223,6 +235,17 @@ fi
 MODE=$(cast call "$R2_HOOK" "mode()(uint8)" --rpc-url "$RPC")
 echo "  R2 hook mode=$MODE (0 = Predeposit expected)"
 
+# ── 8b. AUTO-ROLL (rules v4): alice's round-1 position rolls into round 2's
+# IBCO — a permissionless RANDO drives it; the escrow lands under alice and
+# rides the green tranche when round 2 launches.
+ALICE_NFT=$(cast call "$R1_STAKER" "primaryOf(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
+[ "$ALICE_NFT" != "0" ] || { echo "✗ alice has no round-1 position to roll"; exit 1; }
+send "R1 rollPositions alice (permissionless rando)" "$K_RANDO" "$R1_STAKER" \
+  "rollPositions(uint256[])" "[$ALICE_NFT]"
+ROLLED=$(cast call "$R1_STAKER" "rolledMix(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
+[ "$ROLLED" != "0" ] || { echo "✗ auto-roll escrowed nothing"; exit 1; }
+echo "  ✓ alice rolled $ROLLED wei mixETH into round 2's IBCO (green tranche)"
+
 # ── 9. round 2 is ALIVE: drive its lifecycle — predeposit → launch → buy ────
 # rules v3: round 2 opens with a GREEN window (round-1 holders only) —
 # alice never held PSP, so wait it out before her open-phase deposit
@@ -230,6 +253,10 @@ warp_to $(( $(TS) + PRE_SEC + 1 ))
 send "R2 predeposit alice (10 mix)" "$K_ALICE" "$ZAPIN" --value 10ether "zapInPredeposit(address,uint256)" "$R2_CTRL" 0
 warp_to $(( $(TS) + PRE_SEC + 5 ))
 send "R2 launchPooledBuy (rando)" "$K_RANDO" "$R2_CTRL" "launchPooledBuy()"
+R2_ROLLED=$(cast call "$R2_CTRL" "rolledBootMix()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+[ "$R2_ROLLED" = "$ROLLED" ] || { echo "✗ rolled boot not swept (got $R2_ROLLED, want $ROLLED)"; exit 1; }
+echo "  ✓ rolled escrow swept into round 2's green tranche at launch"
+send "R2 claim PSP alice (open deposit + rolled green in one NFT)" "$K_ALICE" "$R2_CTRL" "claimPredepositPSP()"
 read -r C0 C1 <<< "$(sort_pair "$MIX" "$R2_TOKEN")"
 send "R2 buy 1 ETH via zapIn (rando)" "$K_RANDO" "$ZAPIN" --value 1ether \
   "zapInBuy((address,address,uint24,int24,address),uint256,uint256)" "($C0,$C1,8388608,60,$R2_HOOK)" 0 0

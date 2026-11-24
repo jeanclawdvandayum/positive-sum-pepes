@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {RealV4Base} from "./RealV4Lifecycle.t.sol";
 import {CurveHook} from "../src/CurveHook.sol";
 import {PSPFactory} from "../src/PSPFactory.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {ISineV3Math} from "../src/interfaces/ISineV3Math.sol";
 
 /// @title Sell quote and real-V4 execution parity
@@ -89,6 +90,8 @@ contract SellQuoteParityTest is RealV4Base {
     function test_PredepositQuoteUsesNotActive() public {
         vm.warp(hook.detonationAt());
         controller.detonate{gas: 2_000_000}();
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(factory.currentRoundId());
         for (uint256 i; i < 3; ++i) {
             factory.birthStep();

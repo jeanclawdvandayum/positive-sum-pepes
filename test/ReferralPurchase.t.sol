@@ -290,7 +290,7 @@ contract ReferralPurchaseTest is RealV4Base {
     }
 
     function test_DecoyRegistryCannotRouteTheRoundPurchase() public {
-        PSPReferralRegistry decoy = new PSPReferralRegistry(address(staker), 1000e18);
+        PSPReferralRegistry decoy = new PSPReferralRegistry(address(staker), 1000e18, address(0));
         vm.startPrank(alice);
         mixETH.approve(address(decoy), 1e18);
         vm.expectRevert(PSPReferralRegistry.BadPool.selector);
@@ -304,6 +304,8 @@ contract ReferralPurchaseTest is RealV4Base {
         _buy(alice, bobNft);
         vm.warp(hook.detonationAt());
         controller.detonate{gas: 1_000_000}();
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; i++) factory.birthStep{gas: 12_000_000}();
         PSPReferralRegistry next = PSPReferralRegistry(factory.referralRegistryOf(2));

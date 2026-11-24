@@ -9,4 +9,5 @@ interface ICurveHook {
 
     function mode() external view returns (Mode);
     function sendFees(address to, uint256 mixETHAmount) external;
+    function redeemBacking(uint256 pspAmount) external returns (uint256 mixETHOut);
 }

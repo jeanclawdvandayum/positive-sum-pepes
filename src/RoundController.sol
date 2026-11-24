@@ -17,6 +17,12 @@ import {StakerDeployer} from "./StakerDeployer.sol";
 import {CurveMath} from "./libraries/CurveMath.sol";
 import {IRoundController} from "./interfaces/IRoundController.sol";
 
+/// @dev Factory-side rounds-survived ledger (rules v4): the controller
+///      bumps it on a survivor's first green deposit of each round.
+interface ISurvivedLedger {
+    function bumpSurvived(address wallet) external;
+}
+
 /// @title RoundController — Lifecycle management for one PSP round
 /// @notice Handles predeposit, locking, fee distribution, yield reinvestment, and detonation.
 ///         Staking itself lives in PSPStaker (ERC-721 positions) — born in
@@ -53,6 +59,7 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     error WrongPhase(); // deposit outside its phase's window
     error WalletCapExceeded(); // per-wallet predeposit cap (scoopy 2026-08-29 — sybil friction)
     error NotFactory(); // carry seeding is factory-only
+    error PrevNotFrozen(); // rules v4: survivor greenlist must be snapshotted before birth
 
     // ─────────────── Events ───────────────
     event Predeposited(address indexed user, uint256 ethAmount, uint256 mixETHAmount);
@@ -98,30 +105,42 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     uint256 public totalInitialPSP; // snapshot of PSP minted at launch
     bool public predepositClosed;
 
-    /// @dev Greenlist-IBCO (rules v3, scoopy 2026-09-25): the window splits
-    ///      into GREEN (csv root ∪ previous-round PSP holders, per-wallet
-    ///      500/N) then OPEN (everyone, OPEN_PER_WALLET each), sharing the
-    ///      1000 mixETH PREDEPOSIT_CAP. Unused green capacity rolls forward.
-    ///      Genesis launch executes two consecutive curve buys — green pool
-    ///      first, open pool second, both inside launchPooledBuy (atomic, so
-    ///      nobody can frontrun between them).
+    /// @dev Greenlist-IBCO (rules v4, scoopy 2026-10-19): round 1 splits its
+    ///      window into GREEN (csv root, per-wallet 500/N) then OPEN
+    ///      (everyone, OPEN_PER_WALLET each), sharing the 1000 mixETH
+    ///      PREDEPOSIT_CAP. Every later round's greenlist is ONE thing: the
+    ///      PREVIOUS round's frozen survivor map (staked positions not
+    ///      exited during the post-detonation cooldown). The successor is
+    ///      born only after that map froze (factory reserveSpawn gate), so
+    ///      nobody can green-deposit and exit within the same cooldown.
+    ///      Unused green capacity rolls forward. Genesis launch executes two
+    ///      consecutive curve buys — green pool first, open pool second,
+    ///      both inside launchPooledBuy (atomic, so nobody can frontrun
+    ///      between them).
     uint256 public immutable GREEN_DURATION; // default 1 day
     uint256 public immutable OPEN_DURATION; // default 1 day
-    /// @notice Keccak Merkle root of the csv greenlist (empty = zero root).
+    /// @notice Keccak Merkle root of the csv greenlist (round 1 only;
+    ///         empty = zero root).
     bytes32 public immutable GREEN_ROOT;
-    /// @notice Green-phase per-wallet cap: 500 mixETH / N, N = csv entries ∪
-    ///         prevToken.holderCount() at birth. 0 disables the green phase.
+    /// @notice Green-phase per-wallet cap: 500 mixETH / N. Round 1: N = csv
+    ///         entries. Later rounds: N = previous round's frozen survivor
+    ///         count. 0 disables the green phase.
     uint256 public immutable GREEN_PER_WALLET;
     /// @notice Open-phase per-wallet cap (default 10 mixETH — whale friction).
     uint256 public immutable OPEN_PER_WALLET;
-    /// @notice Previous round's PSP token — its frozen holder map is the
-    ///         trustless auto-greenlist (held PSP at THAT round's detonation).
-    PSPToken public immutable PREV_TOKEN;
+    /// @notice Previous round's staker — its frozen survivor map is the
+    ///         trustless greenlist (staked positions that lived through the
+    ///         cooldown). Zero on round 1 (csv root then).
+    PSPStaker public immutable PREV_STAKER;
+    /// @notice This round's post-detonation exit cooldown, verbatim from the
+    ///         factory's cooldownWindowSec (0 = none: survivors may freeze
+    ///         the instant the round dies). Governs THIS round's successor.
+    uint256 public immutable COOLDOWN_DURATION;
     /// @notice Total pooled IBCO cap for public deposits. Factory carry is
     ///         exempt from the check but counts toward the total.
     uint256 public constant PREDEPOSIT_CAP = 1000 ether;
-    /// @notice Version 2 accepts any positive pooled deposit within the caps.
-    uint256 public constant PREDEPOSIT_RULES_VERSION = 3;
+    /// @notice Version 4: greenlist = round-1 csv root, then survivors only.
+    uint256 public constant PREDEPOSIT_RULES_VERSION = 4;
     /// @dev Genesis pooled buy routes this share of the boot into the hook's
     ///      ladder pot at launch (mirrors the sine pre-wave fee). The rest
     ///      seeds the curve; predepositors claim their pro-rata of the PSP
@@ -135,6 +154,18 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///      (seedCarry) is exempt — it IS the bootstrap.
     uint256 public immutable PREDEPOSIT_CAP_PER_WALLET; // 0 = off
     uint256 public predepositStartTime;
+
+    /// @notice Rolled boot (rules v4 auto-roll): the previous round's rolled
+    ///         escrow swept into this round's green tranche at launch.
+    uint256 public rolledBootMix;
+    /// @notice The green tranche's claim denominator (fresh green deposits +
+    ///         rolled boot; carry excluded — its PSP subsidizes the tranche).
+    uint256 public greenPoolMix;
+    /// @dev One-time flag for a rolled wallet's IBCO claim (rolled wallets
+    ///      may also hold fresh deposits; flags are independent).
+    mapping(address => bool) public rolledClaimed;
+
+    error ExceedsDeposit();
 
     // ─────────────── Locking (vlCVX-style) ───────────────
     // (2026-08-19) the lock ledger, accumulator, and fee claims moved to
@@ -193,7 +224,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         bytes32 _greenRoot,
         uint256 _csvCount,
         uint256 _openPerWalletWad,
-        PSPToken _prevToken
+        uint64 _cooldownSec,
+        PSPStaker _prevStaker
     ) Ownable(_factory) {
         // Packed profile decode — `_config.timings == 0` → mainnet defaults.
         // Branch form (not per-field fallbacks) keeps the creation code —
@@ -226,14 +258,20 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
                 revert TimingsIncomplete();
             }
         }
-        // Greenlist sizing: N = csv entries + previous-round holders (frozen
-        // holderCount of the round that just died). N = 0 → no green phase.
+        // Greenlist sizing (rules v4): round 1 counts csv entries; every
+        // later round counts the previous round's FROZEN survivors (birth is
+        // gated on the freeze, so the count is final here). N = 0 → no green
+        // phase — the whole window is open.
         uint256 n = _csvCount;
-        if (address(_prevToken) != address(0)) n += _prevToken.holderCount();
+        if (address(_prevStaker) != address(0)) {
+            if (!_prevStaker.survivorsFrozen()) revert PrevNotFrozen();
+            n = _prevStaker.survivorCount();
+        }
         GREEN_ROOT = _greenRoot;
         GREEN_PER_WALLET = n == 0 ? 0 : 500 ether / n;
         OPEN_PER_WALLET = _openPerWalletWad == 0 ? 10 ether : _openPerWalletWad;
-        PREV_TOKEN = _prevToken;
+        PREV_STAKER = _prevStaker;
+        COOLDOWN_DURATION = _cooldownSec; // verbatim: 0 = no cooldown (fastest rebirth)
         if (address(_pspToken) == address(0)) revert ZeroAddress();
         if (address(_mixETH) == address(0)) revert ZeroAddress();
         if (_factory == address(0)) revert ZeroAddress();
@@ -333,6 +371,14 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     function stakerAddress() external view returns (address) { return address(staker); }
     function hookAddress() external view returns (address) { return address(hook); }
 
+    /// @dev Rules v4: the staker's freezeSurvivors gate reads this.
+    function cooldownDuration() external view returns (uint256) { return COOLDOWN_DURATION; }
+
+    /// @notice When the cooldown ends and survivors may freeze (0 pre-detonation).
+    function cooldownEnd() external view returns (uint256) {
+        return flatTime == 0 ? 0 : flatTime + COOLDOWN_DURATION;
+    }
+
     // ─────────────── Predeposit ───────────────
 
     /// @notice The depositor's fixed art choice, shared by all their deposits.
@@ -364,8 +410,10 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         _predepositFor(beneficiary, mixETHAmount, false, new bytes32[](0));
     }
 
-    /// @notice Greenlist phase deposit (rules v3): csv Merkle proof or
-    ///         previous-round PSP holder (frozen at that round's detonation).
+    /// @notice Greenlist phase deposit (rules v4): round 1 takes a csv
+    ///         Merkle proof; every later round needs no proof at all —
+    ///         membership is the previous round's frozen survivor map
+    ///         (pass an empty proof).
     function predepositGreen(uint256 mixETHAmount, bytes32[] calldata proof) external nonReentrant {
         _predepositFor(msg.sender, mixETHAmount, true, proof);
     }
@@ -394,6 +442,11 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         if (green) {
             if (ph != 0) revert WrongPhase();
             if (!_greenlisted(beneficiary, proof)) revert NotGreenlisted();
+            // Rules v4: the first survivor deposit of the round bumps the
+            // factory's cross-round survived ledger (clout counter).
+            if (address(PREV_STAKER) != address(0)) {
+                ISurvivedLedger(factory).bumpSurvived(beneficiary);
+            }
             if (predeposits[beneficiary].greenAmount + mixETHAmount > GREEN_PER_WALLET) {
                 revert GreenCapExceeded();
             }
@@ -506,6 +559,25 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         emit Predeposited(depositor, mixETHToETH(amount), amount);
     }
 
+    /// @notice Take an IBCO deposit back out before launch (rules v4): the
+    ///         change-of-mind window for EVERY depositor, greenlisted or not.
+    ///         Full refund — pre-launch there is no curve, so no pro-rata is
+    ///         needed; the launch transaction is the hard cutoff. Caps key off
+    ///         current balances, so a withdraw-then-redeposit cycle can never
+    ///         exceed what a straight deposit could.
+    function withdrawPredeposit(uint256 mixETHAmount) external nonReentrant {
+        if (predepositClosed) revert PredepositClosed();
+        DepositInfo storage dep = predeposits[msg.sender];
+        if (mixETHAmount == 0) revert ZeroAmount();
+        if (mixETHAmount > dep.mixETHAmount) revert ExceedsDeposit();
+        uint256 greenPart = mixETHAmount < dep.greenAmount ? mixETHAmount : dep.greenAmount;
+        dep.greenAmount -= greenPart;
+        dep.mixETHAmount -= mixETHAmount;
+        totalGreenMixETH -= greenPart;
+        totalPredepositMixETH -= mixETHAmount;
+        mixETH.safeTransfer(msg.sender, mixETHAmount);
+    }
+
     /// @dev Window state, shared by launchPooledBuy and the UI.
     function _capReached() internal view returns (bool) {
         return totalPredepositMixETH >= PREDEPOSIT_CAP;
@@ -523,10 +595,12 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         return 2;
     }
 
-    /// @dev Greenlist membership: previous round's frozen holder map, or a
-    ///      Merkle proof against GREEN_ROOT (the csv). Round 1: csv only.
+    /// @dev Greenlist membership (rules v4): rounds ≥2 read the previous
+    ///      round's frozen survivor map — no proof, no operator, no root.
+    ///      Round 1 (no previous staker) verifies a Merkle proof against
+    ///      GREEN_ROOT (the csv).
     function _greenlisted(address who, bytes32[] memory proof) internal view returns (bool) {
-        if (address(PREV_TOKEN) != address(0) && PREV_TOKEN.holder(who)) return true;
+        if (address(PREV_STAKER) != address(0)) return PREV_STAKER.survivor(who);
         if (GREEN_ROOT == bytes32(0) || proof.length == 0) return false;
         bytes32 leaf = keccak256(abi.encodePacked(who));
         for (uint256 i; i < proof.length; ++i) {
@@ -585,15 +659,29 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         if (msg.sender != owner() && !_windowOver() && !_capReached()) revert PredepositOpen();
         predepositClosed = true;
 
-        // Boot pool = public predeposit + any carry bonus (old-pot deposits).
-        uint256 totalBoot = totalPredepositMixETH + carryBonusMixETH;
+        // Rules v4 auto-roll: sweep the previous round's rolled escrow into
+        // this round's green tranche. One-time and atomic with the launch —
+        // from here the rolled wallets are ordinary IBCO participants whose
+        // claims read the frozen per-wallet records on the previous staker.
+        if (address(PREV_STAKER) != address(0)) {
+            rolledBootMix = PREV_STAKER.sweepRolledMix();
+        }
+
+        // Boot pool = public predeposit + rolled escrow + any carry bonus (old-pot deposits).
+        uint256 totalBoot = totalPredepositMixETH + carryBonusMixETH + rolledBootMix;
 
         // TWO CONSECUTIVE GENESIS BUYS (greenlist-IBCO, same tx — nobody can
         // frontrun between them): buy #1 = the green tranche pool, buy #2 =
         // the open tranche. Each tranche pays the 10% pre-wave pot fee on its
         // own boot; the PSP split is the exact curve-integral segmentation
-        // F(greenBoot) then F(totalBoot) − F(greenBoot).
-        uint256 greenBootRaw = totalGreenMixETH + _greenCarry();
+        // F(greenBoot) then F(totalBoot) − F(greenBoot). Rolled escrow rides
+        // the GREEN tranche: it is survivor capital, not a fresh raise.
+        uint256 greenBootRaw = totalGreenMixETH + _greenCarry() + rolledBootMix;
+        // Claim denominator: the green tranche's OWN deposits (fresh green +
+        // rolled). greenPSPSnapshot above already contains any carry boot —
+        // the carry subsidy must flow to the tranche pro-rata, not be
+        // orphaned in the genesis lock by an inflated denominator.
+        greenPoolMix = totalGreenMixETH + rolledBootMix;
         uint256 greenCurveBoot =
             greenBootRaw - Math.mulDiv(greenBootRaw, GENESIS_POT_FEE_BPS, 10000);
         uint256 potFee = Math.mulDiv(totalBoot, GENESIS_POT_FEE_BPS, 10000);
@@ -685,6 +773,13 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     }
 
     function _claimPredepositPSP(uint256 pepeId, bool chosen) private {
+        // Rules v4 auto-roll: on a round whose survivors already froze, a
+        // parked share rolls into the successor instead of minting an NFT
+        // that could never join the greenlist (membership froze already).
+        if (staker.rollWindowOpen()) {
+            _rollGenesisShare(msg.sender);
+            return;
+        }
         uint256 reserved = predepositPepe[msg.sender];
         if (reserved != 0) {
             if (chosen && pepeId != reserved) revert PredepositClosed();
@@ -692,37 +787,83 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             chosen = true;
         }
         DepositInfo storage dep = predeposits[msg.sender];
-        if (dep.claimed) revert PredepositClosed();
-        if (dep.mixETHAmount == 0) revert ZeroAmount();
 
         // L-4: compute and validate the share BEFORE flipping the claimed
         // flag — a dust depositor whose share truncates to 0 must not be
-        // irreversibly marked claimed (and stuck with a 0-amount lock that
-        // sets lockTime). Reverting here leaves dep.claimed = false, so the
-        // claim can be retried later if a larger share ever applies.
-        // Denominator is the predeposit pool; numerator is the claimable
-        // genesis pool (pot's slice already excluded).
-        // Rules v3: each depositor owns their tranche's segment — green
-        // depositors the first buy's PSP, open depositors the second's.
-        uint256 share;
-        if (dep.greenAmount > 0) {
-            share += Math.mulDiv(greenPSPSnapshot, dep.greenAmount, totalGreenMixETH);
+        // irreversibly marked claimed. Reverting here leaves flags untouched.
+        // Rules v3/v4: green depositors (and rolled survivor capital) own the
+        // first genesis buy's segment, open depositors the second's.
+        (uint256 fresh, uint256 rolledPsp) = _unclaimedSharesOf(msg.sender, dep);
+        if (fresh == 0 && rolledPsp == 0) {
+            if (dep.claimed && rolledPsp == 0) revert PredepositClosed();
+            if (dep.mixETHAmount == 0) revert ZeroAmount();
+            revert ZeroShare();
         }
-        uint256 openAmount = dep.mixETHAmount - dep.greenAmount;
-        if (openAmount > 0) {
-            share += Math.mulDiv(
-                openPSPSnapshot, openAmount, totalPredepositMixETH - totalGreenMixETH
-            );
-        }
-        if (share == 0) revert ZeroShare();
 
         dep.claimed = true;
+        if (rolledPsp != 0) {
+            rolledClaimed[msg.sender] = true;
+            // The roll was this wallet's green entry — count the return.
+            ISurvivedLedger(factory).bumpSurvived(msg.sender);
+        }
 
         // Move the share (and its accrued fees) from the staker's genesis
         // lock into a fresh NFT. Accrued-fee accounting and
         // deferred-payout handling live in the staker.
-        if (chosen) staker.claimGenesisShareWithPepe(msg.sender, share, pepeId);
-        else staker.claimGenesisShare(msg.sender, share);
+        if (chosen) staker.claimGenesisShareWithPepe(msg.sender, fresh + rolledPsp, pepeId);
+        else staker.claimGenesisShare(msg.sender, fresh + rolledPsp);
+    }
+
+    /// @dev The unclaimed IBCO entitlement of `user`: the fresh green/open
+    ///      tranche segments plus any unclaimed rolled entitlement (rules v4
+    ///      — rolled survivor escrow rides the green tranche).
+    function _unclaimedSharesOf(address user, DepositInfo storage dep)
+        internal
+        view
+        returns (uint256 fresh, uint256 rolled)
+    {
+        uint256 greenPool = totalGreenMixETH + rolledBootMix;
+        if (!dep.claimed) {
+            if (dep.greenAmount > 0) {
+                fresh = Math.mulDiv(greenPSPSnapshot, dep.greenAmount, greenPool);
+            }
+            uint256 openAmount = dep.mixETHAmount - dep.greenAmount;
+            if (openAmount > 0) {
+                fresh += Math.mulDiv(
+                    openPSPSnapshot, openAmount, totalPredepositMixETH - totalGreenMixETH
+                );
+            }
+        }
+        if (!rolledClaimed[user] && rolledBootMix != 0) {
+            uint256 rolledMixETH = PREV_STAKER.rolledMix(user);
+            if (rolledMixETH != 0) {
+                rolled = Math.mulDiv(greenPSPSnapshot, rolledMixETH, greenPool);
+            }
+        }
+    }
+
+    /// @notice Roll a parked IBCO share of this DEAD round into the successor
+    ///         IBCO (permissionless post-freeze, rules v4 auto-roll): no NFT
+    ///         is minted — the share's PSP redeems fee-free against the flat
+    ///         curve and escrows on the staker as the successor's green boot.
+    ///         The keeper path for survivors who never claimed their share.
+    function rollGenesisShare(address user) external nonReentrant {
+        _rollGenesisShare(user);
+    }
+
+    function _rollGenesisShare(address user) private {
+        if (!staker.rollWindowOpen()) revert PredepositClosed();
+        DepositInfo storage dep = predeposits[user];
+        if (dep.claimed) revert PredepositClosed();
+        (uint256 fresh, uint256 rolledPsp) = _unclaimedSharesOf(user, dep);
+        // Roll-THROUGH: an unclaimed rolled entitlement from the previous
+        // round rides the outgoing roll too — otherwise it would strand in
+        // the genesis lock once the normal claim path is frozen away.
+        uint256 share = fresh + rolledPsp;
+        if (share == 0) revert ZeroShare();
+        dep.claimed = true;
+        rolledClaimed[user] = true;
+        staker.rollGenesisPSP(user, share);
     }
 
     // ─────────────── Locking (moved to PSPStaker, 2026-08-19) ───────────────
@@ -732,9 +873,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
 
     // ─────────────── Detonation (CLOCK-REDESIGN §4 — replaces governance) ───────────────
 
-    /// @notice Kill the round at zero: flatten, open every lock, birth the
-    ///         successor. PERMISSIONLESS, one tx, no quorum — the clock is
-    ///         the only authority.
+    /// @notice Kill the round at zero: flatten, open every lock, mark the
+    ///         factory destroyed. PERMISSIONLESS, one tx, no quorum — the
+    ///         clock is the only authority.
     /// @dev Gated by the hook's detonation clock and idempotent via the
     ///      mode check (after detonation the hook is Flat, so a second call
     ///      reverts at setMode's transition guard — nothing double-spends).
@@ -745,20 +886,18 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///        2. hook.setMode(Flat) — the curve flattens to average backing;
     ///        3. flatTime set — every staker lock opens immediately (the
     ///           staker's withdraw bypasses the vest decay while flat);
-    ///        4. factory markDestroyed + spawnNextRound — the next round's
-    ///           predeposit window is live before the tx ends (the hook
-    ///           itself stays Flat forever: redemption is indefinite).
-    ///      If the spawn bounces on the ~0.03% reserve-mine tail the whole
-    ///      tx reverts atomically — retry next block with fresh entropy;
-    ///      the clock never un-strikes zero.
+    ///        4. factory markDestroyed — the post-detonation COOLDOWN starts:
+    ///           positions exit freely until flatTime + COOLDOWN_DURATION,
+    ///           then anyone freezes the survivor map (staker.freezeSurvivors)
+    ///           and the successor is born permissionlessly through
+    ///           factory.reserveSpawn + 3× birthStep. Detonation no longer
+    ///           spawns in-tx (rules v4): the successor's greenlist is the
+    ///           frozen survivor map, so birth MUST wait out the cooldown.
+    ///           The hook itself stays Flat forever: redemption is indefinite.
     function detonate() external nonReentrant {
         CurveHook h = hook;
         if (address(h) == address(0) || h.mode() != CurveHook.Mode.Active) revert NotActive();
         if (block.timestamp < h.detonationAt()) revert ClockStillLive();
-
-        // 0. Freeze the PSP holder map: this round's holders become the next
-        //    round's trustless greenlist (greenlist-IBCO rules v3).
-        pspToken.freezeHolders();
 
         // 1+2. flatten — the pot freezes with the mode change (snapshot for
         // the event before it does)
@@ -766,34 +905,14 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         uint256 pot = h.potBalance();
         flatTime = block.timestamp;
 
-        // 3. mark destroyed on the factory (the spawn chain needs the flag;
+        // 3. mark destroyed on the factory (the rebirth chain needs the flag;
         //    EIP-170: precomputed selector for markDestroyed(uint256))
         (bool okMark,) = factory.call(abi.encodeWithSelector(bytes4(0x723c5612), factoryRoundId));
         if (!okMark) revert FactoryMarkFailed();
 
-        // 4. birth the successor: the factory's composed reserve+birth shim
-        //    (EIP-170: precomputed selector for spawnNextRound(uint256)).
-        //    On chains with a per-tx gas cap (Base Sepolia ≈2^24) the
-        //    composed spawn can exceed the cap — that failure is TOLERATED:
-        //    this tx still flattens, freezes the pot, opens every lock and
-        //    marks the round destroyed, and ANYONE finishes the rebirth
-        //    permissionlessly via factory.reserveSpawn + 3× birthStep (the
-        //    factory cares only about round state, not the caller). The
-        //    Detonated event carries nextRound = address(0) when the
-        //    successor still needs birthing — the UI's "round is spawning"
-        //    signal.
-        address nextRound;
-        // AUD-3: do not burn a capped transaction's gas attempting a birth
-        // that cannot fit. Always retain gas to complete settlement/events.
-        // Low-gas callers finish rebirth through the permissionless stages.
-        if (gasleft() > 30_000_000) {
-            (bool okSpawn, bytes memory spawned) = factory.call{gas: gasleft() - 100_000}(
-                abi.encodeWithSelector(bytes4(0x1c9424dc), factoryRoundId)
-            );
-            if (okSpawn) (, nextRound) = abi.decode(spawned, (uint256, address));
-        }
-
-        emit Detonated(msg.sender, pot, nextRound);
+        // Rules v4: nextRound is always zero here — the successor is born
+        // after the cooldown, by whoever freezes + reserves + births.
+        emit Detonated(msg.sender, pot, address(0));
     }
 
     // ─────────────── Safety ───────────────

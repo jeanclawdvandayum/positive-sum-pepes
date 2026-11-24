@@ -16,8 +16,10 @@ import {StakerDeployer} from "../src/StakerDeployer.sol";
 contract SkillLifecycleReviewTest is RealV4Base {
     function _reserve() private returns (address token, address ctl, address h) {
         // Settlement is covered separately; start at a destroyed registry entry.
-        vm.prank(address(controller));
-        factory.markDestroyed(1);
+        vm.warp(hook.detonationAt() + 1);
+        controller.detonate();
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         (,,,,,token,ctl,h,,,,,,,) = factory.reservation();
     }

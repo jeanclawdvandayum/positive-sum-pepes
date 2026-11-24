@@ -6,6 +6,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {ERC721Utils} from "@openzeppelin/contracts/token/ERC721/utils/ERC721Utils.sol";
+import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 
 import {ICurveHook} from "./interfaces/ICurveHook.sol";
 import {IRoundController} from "./interfaces/IRoundController.sol";
@@ -139,6 +140,60 @@ contract PSPStaker is ReentrancyGuard {
 
     /// @dev decay steps per vest window: weight(e) = base - k·slope, k = e - requestEpoch
     uint256 public constant VEST_EPOCHS = 6;
+
+    // ─────────────── Survivor greenlist (rules v4) ───────────────
+    /// @dev Wallets holding staked principal while the round lives; frozen
+    ///      by a permissionless freezeSurvivors() once the post-detonation
+    ///      cooldown expires. The frozen map IS the next round's greenlist
+    ///      — the only greenlist entry path after round 1. Flag writes ride
+    ///      the wallet's total staked principal crossing zero:
+    ///        · set on stake/claim paths (all stake paths die at flat via
+    ///          _requireAlive, so status cannot be farmed with post-flat
+    ///          OTC PSP; the claimGenesisShare path stays open — an
+    ///          unclaimed IBCO share is prepaid and capped, not mintable),
+    ///        · cleared on full withdrawal (the cooldown exit),
+    ///        · moved by NFT transfer (position-level survival: a live
+    ///          position sold during the cooldown carries its status).
+    ///      After the freeze no writes happen — membership is the
+    ///      at-cooldown-end snapshot forever.
+    mapping(address => bool) public survivor;
+    /// @dev Live members while unfrozen; the frozen count sizes the next
+    ///      round's GREEN_PER_WALLET = 500 mixETH / N at its birth.
+    uint256 public survivorCount;
+    /// @dev Set once, at/after cooldown end; the successor round's birth
+    ///      requires it.
+    bool public survivorsFrozen;
+
+    event SurvivorsFrozen(uint256 snapshotCount);
+
+    error CooldownLive(); // freezeSurvivors before flatTime + cooldownDuration
+
+    // ─────────────── Auto-roll into the successor IBCO (rules v4) ───────────────
+
+    /// @notice mixETH escrowed per wallet by rolling positions out of this
+    ///         graveyard into the successor round's IBCO. Written by
+    ///         rollPositions / rollGenesisPSP after the freeze; frozen at the
+    ///         successor's sweep, when it becomes the claim entitlement.
+    mapping(address => uint256) public rolledMix;
+    /// @notice Total rolled escrow — exactly what the successor sweeps.
+    uint256 public rolledMixTotal;
+    /// @notice The successor controller (designated once, at its birth, via
+    ///         factory → dying controller → here). The sole sweeper.
+    address public rollSuccessor;
+    /// @notice True once the successor swept the escrow into its launch —
+    ///         rolls and unrolls stop; rolledMix records persist for claims.
+    bool public rolledSwept;
+
+    event Rolled(address indexed owner, uint256 indexed pepeId, uint256 pspIn, uint256 mixETHOut);
+    event GenesisRolled(address indexed user, uint256 pspIn, uint256 mixETHOut);
+    event Unrolled(address indexed user, uint256 mixETHAmount);
+    event RollSwept(address indexed successor, uint256 mixETHAmount);
+
+    error NotFrozen();
+    error RollWindowClosed();
+    error AlreadyDesignated();
+    error NotRollSuccessor();
+    error NothingToUnroll();
 
     // ─────────────── Governance weight — REMOVED (CLOCK-REDESIGN §4) ───────────────
     // totalVotable / totalVotableWeight / voteWeight / pepeVoteWeight /
@@ -384,8 +439,14 @@ contract PSPStaker is ReentrancyGuard {
         delete _tokenApproval[tokenId];
 
         uint256 principal = positions[tokenId].amount;
+        bool fromSole = _stakedByOwner[from] == principal;
+        bool toEmpty = _stakedByOwner[to] == 0;
         _stakedByOwner[from] -= principal;
         _stakedByOwner[to] += principal;
+        if (principal != 0) {
+            if (fromSole) _setSurvivor(from, false);
+            if (toEmpty) _setSurvivor(to, true);
+        }
 
         // swap-and-pop from sender's list, append to recipient's
         uint256[] storage fromIds = _owned[from];
@@ -584,6 +645,160 @@ contract PSPStaker is ReentrancyGuard {
         if (hook != address(0) && ICurveHook(hook).mode() >= ICurveHook.Mode.Flat) revert RoundDead();
     }
 
+    // ─────────────── Survivor greenlist (rules v4) ───────────────
+
+    /// @notice Snapshot the survivor map: the round's live positions become
+    ///         the next round's greenlist. PERMISSIONLESS and idempotent;
+    ///         callable by anyone once the cooldown has expired. The factory's
+    ///         reserveSpawn requires this, so whoever wants the successor
+    ///         round to exist pays this tx first.
+    function freezeSurvivors() external {
+        uint256 flat = controller.flatTime();
+        if (flat == 0 || block.timestamp < flat + controller.cooldownDuration()) revert CooldownLive();
+        if (survivorsFrozen) return;
+        survivorsFrozen = true;
+        emit SurvivorsFrozen(survivorCount);
+    }
+
+    /// @dev Flag write; a no-op once frozen (withdrawals after the freeze
+    ///      must keep working without touching membership).
+    function _setSurvivor(address who, bool live) private {
+        if (survivorsFrozen || survivor[who] == live) return;
+        survivor[who] = live;
+        if (live) ++survivorCount;
+        else --survivorCount;
+    }
+
+    /// @notice First LIVE pepe of `user` (principal > 0), bounded to 64 ids
+    ///         — the cross-round referral carry resolves a previous-round
+    ///         referrer wallet to its current-round position through this.
+    ///         0 when the wallet holds no live position this round.
+    function livePrimaryOf(address user) external view returns (uint256) {
+        uint256[] storage ids = _owned[user];
+        uint256 n = ids.length < 64 ? ids.length : 64;
+        for (uint256 i; i < n; ++i) {
+            if (positions[ids[i]].amount != 0) return ids[i];
+        }
+        return 0;
+    }
+
+    /// @notice True between the survivor freeze and the successor's sweep:
+    ///         the window in which parked IBCO shares roll into the successor.
+    function rollWindowOpen() external view returns (bool) {
+        return survivorsFrozen && !rolledSwept;
+    }
+
+    /// @notice Designate the successor that may sweep the rolled escrow
+    ///         (factory directly at the successor's birth, once; the
+    ///         controller or the factory may call).
+    function setRollSuccessor(address successor) external {
+        if (msg.sender != address(controller) && msg.sender != IRoundController(controller).factory()) {
+            revert NotController();
+        }
+        if (successor == address(0)) revert ZeroAddress();
+        if (rollSuccessor != address(0)) revert AlreadyDesignated();
+        rollSuccessor = successor;
+    }
+
+    /// @notice Roll staked positions into the successor IBCO (rules v4
+    ///         auto-roll): settle fees to the owner, unstake, redeem the
+    ///         principal fee-free against the frozen curve, escrow the mixETH
+    ///         under the OWNER. PERMISSIONLESS post-freeze — keepers, altruists
+    ///         or the owner may drive it; the value only ever lands in the
+    ///         owner's escrow. Stops at the successor's sweep.
+    function rollPositions(uint256[] calldata pepeIds) external nonReentrant {
+        if (!survivorsFrozen) revert NotFrozen();
+        if (rolledSwept) revert RollWindowClosed();
+        ICurveHook hook = ICurveHook(controller.hookAddress());
+        for (uint256 i; i < pepeIds.length; ++i) {
+            uint256 pepeId = pepeIds[i];
+            Position storage pos = positions[pepeId];
+            if (pos.amount == 0) revert NotLocker();
+            address owner = _ownerOf[pepeId];
+            _settleAndPay(pepeId, owner, true);
+
+            uint256 amount = pos.amount;
+            GlobalPoint memory p = _checkpoint();
+            uint256 currentWeight = weightAt(pepeId, p.epoch);
+            if (isWithdrawing[pepeId]) p = _unscheduleDecay(pos, p);
+            p.weight -= currentWeight;
+            points[p.epoch] = p;
+            totalLocked -= amount;
+            _stakedByOwner[owner] -= amount;
+            if (_stakedByOwner[owner] == 0) _setSurvivor(owner, false);
+            delete positions[pepeId];
+            delete isWithdrawing[pepeId];
+
+            psp.forceApprove(address(hook), amount);
+            uint256 mixOut = hook.redeemBacking(amount);
+            rolledMix[owner] += mixOut;
+            rolledMixTotal += mixOut;
+            emit Rolled(owner, pepeId, amount, mixOut);
+        }
+    }
+
+    /// @notice Controller-only: roll one parked genesis share (an unclaimed
+    ///         IBCO share of this dead round) into the successor IBCO. The
+    ///         share's accrued fees pay straight to the user; the principal
+    ///         redeems fee-free and escrows as rolled boot.
+    function rollGenesisPSP(address user, uint256 share) external nonReentrant {
+        if (msg.sender != address(controller)) revert NotController();
+        if (!survivorsFrozen) revert NotFrozen();
+        if (rolledSwept) revert RollWindowClosed();
+        if (user == address(0)) revert ZeroAddress();
+
+        Position storage genesis = positions[0];
+        _accrue(0);
+        uint256 genesisAmount = genesis.amount;
+        if (share == 0 || share > genesisAmount) revert ZeroAmount();
+        uint256 shareFees = Math.mulDiv(accruedFees[0], share, genesisAmount);
+        uint256 shareRemainder = Math.mulDiv(feeRemainder[0], share, genesisAmount);
+        GlobalPoint memory p = _checkpoint();
+        p.weight -= share;
+        points[p.epoch] = p;
+        genesis.amount -= share;
+        totalLocked -= share;
+        accruedFees[0] -= shareFees;
+        feeRemainder[0] -= shareRemainder;
+        if (shareFees != 0) {
+            ICurveHook(controller.hookAddress()).sendFees(user, shareFees);
+            totalFeesPaid += shareFees;
+        }
+
+        psp.forceApprove(controller.hookAddress(), share);
+        uint256 mixOut = ICurveHook(controller.hookAddress()).redeemBacking(share);
+        rolledMix[user] += mixOut;
+        rolledMixTotal += mixOut;
+        emit GenesisRolled(user, share, mixOut);
+    }
+
+    /// @notice Take rolled escrow back out — the IBCO change-of-mind window
+    ///         for rolled capital. Lives until the successor sweeps at its
+    ///         launch; after that the value is committed to the round.
+    function unroll() external nonReentrant {
+        if (rolledSwept) revert RollWindowClosed();
+        uint256 amount = rolledMix[msg.sender];
+        if (amount == 0) revert NothingToUnroll();
+        rolledMix[msg.sender] = 0;
+        rolledMixTotal -= amount;
+        IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(msg.sender, amount);
+        emit Unrolled(msg.sender, amount);
+    }
+
+    /// @notice Successor-only, once: move the whole rolled escrow into the
+    ///         successor's IBCO (called inside its launchPooledBuy). Frozen
+    ///         rolledMix records persist as per-wallet claim entitlements.
+    function sweepRolledMix() external nonReentrant returns (uint256 amount) {
+        if (msg.sender != rollSuccessor) revert NotRollSuccessor();
+        if (rolledSwept) revert RollWindowClosed();
+        amount = rolledMixTotal;
+        rolledSwept = true;
+        if (amount != 0) {
+            IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(msg.sender, amount);
+        }
+        emit RollSwept(msg.sender, amount);
+    }
+
     /// @notice Lock PSP into a FRESH sequential pepe (art is a surprise).
     ///         amount == 0 hatches the pepe unstaked.
     function lock(uint256 amount) external nonReentrant {
@@ -644,9 +859,11 @@ contract PSPStaker is ReentrancyGuard {
         GlobalPoint memory p = _checkpoint();
         p.weight += amount;
         points[p.epoch] = p;
+        bool wasEmpty = _stakedByOwner[user] == 0;
         pos.amount += amount;
         totalLocked += amount;
         _stakedByOwner[user] += amount;
+        if (wasEmpty) _setSurvivor(user, true);
 
         emit Locked(user, pepeId, amount);
     }
@@ -719,6 +936,7 @@ contract PSPStaker is ReentrancyGuard {
         points[p.epoch] = p;
         totalLocked -= amount;
         _stakedByOwner[msg.sender] -= amount;
+        if (_stakedByOwner[msg.sender] == 0) _setSurvivor(msg.sender, false);
         // Keep deferred fees and fractional credits on the surviving NFT.
         delete positions[pepeId];
         delete isWithdrawing[pepeId];
@@ -757,6 +975,7 @@ contract PSPStaker is ReentrancyGuard {
         points[p.epoch] = p;
         totalLocked -= amount;
         _stakedByOwner[owner] -= amount;
+        if (_stakedByOwner[owner] == 0) _setSurvivor(owner, false);
         // Keep deferred fees and fractional credits on the surviving NFT.
         delete positions[pepeId];
         delete isWithdrawing[pepeId];
@@ -883,8 +1102,10 @@ contract PSPStaker is ReentrancyGuard {
             _mint(user, id, dna);
         }
         Position storage pos = positions[id];
+        bool wasEmpty = _stakedByOwner[user] == 0;
         pos.amount = share;
         _stakedByOwner[user] += share;
+        if (wasEmpty) _setSurvivor(user, true);
         pos.startEpoch = _epoch();
         pos.creditCheckpoint = creditPerWeight;
         accruedFees[id] = shareFees;

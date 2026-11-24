@@ -19,12 +19,21 @@ interface IReferralHook {
     function referralRegistry() external view returns (address);
 }
 
+/// @dev Slice of a previous round's registry needed for carry resolution.
+interface IPrevRoundRegistry {
+    function traderRefNftOf(address trader) external view returns (uint256);
+    function staker() external view returns (address);
+}
+
 
 /// @title PSPReferralRegistry — per-round referral attribution keyed by
 ///        staking NFT IDs
-/// @notice Born fresh with EVERY round (factory births one beside each hook),
-///         so the referral graph RESETS at round boundaries: every trader
-///         re-attributes each round, last round's links are void.
+/// @notice Born fresh with EVERY round (factory births one beside each hook).
+///         NFT-keyed state resets at round boundaries, but wallet-level
+///         DIRECT edges carry (rules v4): a trader with no this-round entry
+///         defaults to their previous round's referrer — resolved to that
+///         wallet's first live position this round — until they record a
+///         fresh link, which always overrides the carry.
 ///
 ///         Attribution binds to a PSPStaker position NFT ID, not an address:
 ///         Links carry ref=<tokenId>, refRegistry and refChain. Chain edges ride the NFT —
@@ -117,11 +126,39 @@ contract PSPReferralRegistry is ReentrancyGuard {
 
     // ─────────────── Constructor ───────────────
 
-    constructor(address _staker, uint256 _minStakePSP) {
+    constructor(address _staker, uint256 _minStakePSP, address _prevRegistry) {
         if (_staker == address(0)) revert ZeroAddress();
         if (_minStakePSP == 0) revert ZeroAddress();
         staker = IPSPStaker(_staker);
         MIN_STAKE_PSP = _minStakePSP;
+        PREV_REGISTRY = _prevRegistry;
+    }
+
+    // ─────────────── Cross-round carry (rules v4) ───────────────
+
+    /// @notice Previous round's registry — wallet-level direct edges carry
+    ///         into this round as the DEFAULT attribution for traders who
+    ///         have not recorded a fresh link. Zero on round 1.
+    address public immutable PREV_REGISTRY;
+
+    /// @dev Resolve a carried edge: the trader's previous-round signed entry
+    ///      → that referrer NFT's wallet (owner at the time, NFTs never
+    ///      burn) → the SAME wallet's first live position THIS round.
+    ///      Tier-1 only — deeper tiers ride this round's own recorded edges.
+    ///      The referrer must be back with at least MIN_STAKE_PSP staked;
+    ///      otherwise the carry lapses (same treatment as a dead NFT) and
+    ///      the unattributed share flows to the pot.
+    function _carriedEntry(address trader) private view returns (uint256) {
+        IPrevRoundRegistry prev = IPrevRoundRegistry(PREV_REGISTRY);
+        uint256 prevNft = prev.traderRefNftOf(trader);
+        if (prevNft == 0) return 0;
+        (bool ok, bytes memory data) =
+            prev.staker().staticcall(abi.encodeWithSignature("ownerOf(uint256)", prevNft));
+        if (!ok || data.length < 32) return 0;
+        address referrer = abi.decode(data, (address));
+        if (referrer == address(0) || referrer == trader) return 0;
+        if (staker.stakedTotalOf(referrer) < MIN_STAKE_PSP) return 0;
+        return staker.livePrimaryOf(referrer);
     }
 
     // ─────────────── Referral rewards ───────────────
@@ -338,8 +375,14 @@ contract PSPReferralRegistry is ReentrancyGuard {
     /// @dev AUD-15: the signed wallet entry is authoritative for this round.
     ///      Buying/transferring/changing a primary NFT cannot replace it or
     ///      silently attribute a wallet that has never recorded a referral.
+    ///      Rules v4: with no this-round entry, the previous round's edge
+    ///      carries as the default (see _carriedEntry) — a fresh record
+    ///      always overrides it.
     function _entryOf(address trader) internal view returns (uint256) {
-        return traderRefNftOf[trader];
+        uint256 entry = traderRefNftOf[trader];
+        if (entry != 0) return entry;
+        if (PREV_REGISTRY == address(0)) return 0;
+        return _carriedEntry(trader);
     }
 
     // ─────────────── Frontend views ───────────────

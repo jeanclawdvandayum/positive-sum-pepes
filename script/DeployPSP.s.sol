@@ -52,8 +52,10 @@ contract DeployPSP is DeploymentSupport {
         // is read trustlessly at birth.
         uint256 greenSec = vm.envOr("PSP_GREEN_SEC", uint256(1 days));
         uint256 openSec = vm.envOr("PSP_OPEN_SEC", uint256(1 days));
+        uint256 cooldownSec = vm.envOr("PSP_COOLDOWN_SEC", uint256(1 days));
         require(greenSec >= 1, "PSP_GREEN_SEC must be positive");
         require(openSec >= 60, "PSP_OPEN_SEC under the factory's 60s floor");
+        require(cooldownSec == 0 || cooldownSec >= 60, "PSP_COOLDOWN_SEC under the factory's 60s floor");
         (bytes32 greenRoot, uint256 greenCount) = _greenCsv();
         string memory htmlPath = _htmlPath(testnet);
         string memory htmlSource = vm.readFile(htmlPath);
@@ -164,8 +166,10 @@ contract DeployPSP is DeploymentSupport {
             console.logBytes32(greenRoot);
         }
         factory.setOpenWindow(uint64(openSec));
+        factory.setCooldownWindow(uint64(cooldownSec));
         console.log("green window (packed slot 0, sec):", greenSec);
         console.log("open window (sec):", openSec);
+        console.log("cooldown window (sec):", cooldownSec);
         factory.reserveGenesis{gas: GENESIS_RESERVATION_GAS}(_roundParams(timings));
         vm.stopBroadcast();
         vm.startBroadcast();

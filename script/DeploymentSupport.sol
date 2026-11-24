@@ -173,25 +173,29 @@ abstract contract DeploymentSupport is Script {
             "game rules mismatch");
         require(r.hook.sineV3Table() == factory.sineV3Table() && r.hook.sinePL() == factory.gameSinePL(),
             "sine v3 helper or launch price mismatch");
-        // Greenlist-IBCO rules v3: version, both windows, and the greenlist
-        // sizing must match the deploy env exactly (GREEN_DURATION rides
-        // packed slot [0] = PSP_GREEN_SEC on the testnet profile; the
-        // mainnet timings==0 default is 1 day = the env default, so a
-        // mainnet deploy that sets PSP_GREEN_SEC fails loudly here —
-        // the knob is testnet-profile-only).
-        require(r.controller.PREDEPOSIT_RULES_VERSION() == 3 && r.controller.PREDEPOSIT_CAP() == 1000 ether,
+        // Greenlist-IBCO rules v4: version, both windows, the cooldown, and
+        // the greenlist sizing must match the deploy env exactly
+        // (GREEN_DURATION rides packed slot [0] = PSP_GREEN_SEC on the
+        // testnet profile; the mainnet timings==0 default is 1 day = the env
+        // default, so a mainnet deploy that sets PSP_GREEN_SEC fails loudly
+        // here — the knob is testnet-profile-only).
+        require(r.controller.PREDEPOSIT_RULES_VERSION() == 4 && r.controller.PREDEPOSIT_CAP() == 1000 ether,
             "predeposit rules mismatch");
         require(
             r.controller.GREEN_DURATION() == vm.envOr("PSP_GREEN_SEC", uint256(1 days))
                 && r.controller.OPEN_DURATION() == vm.envOr("PSP_OPEN_SEC", uint256(1 days)),
             "green/open window mismatch"
         );
-        // Greenlist sizing: N = csv entries + previous-round holders (0 on
-        // genesis). N == 0 disables the green phase; otherwise the cap is
-        // 500 mixETH / N exactly as the controller computes it at birth.
+        require(r.controller.COOLDOWN_DURATION() == factory.cooldownWindowSec()
+            && factory.cooldownWindowSec() == uint64(vm.envOr("PSP_COOLDOWN_SEC", uint256(1 days))),
+            "cooldown window mismatch");
+        // Greenlist sizing (rules v4): round 1 = csv entries; rebirths =
+        // previous round's frozen survivor count (0 on genesis). N == 0
+        // disables the green phase; otherwise the cap is 500 mixETH / N
+        // exactly as the controller computes it at birth.
         (, uint256 csvCount) = _greenCsv();
-        PSPToken prevToken = r.controller.PREV_TOKEN();
-        uint256 n = csvCount + (address(prevToken) == address(0) ? 0 : prevToken.holderCount());
+        PSPStaker prevStaker = r.controller.PREV_STAKER();
+        uint256 n = address(prevStaker) == address(0) ? csvCount : prevStaker.survivorCount();
         require(r.controller.GREEN_PER_WALLET() == (n == 0 ? 0 : 500 ether / n), "greenlist sizing mismatch");
         require(r.controller.OPEN_PER_WALLET() == 10 ether, "open per-wallet cap mismatch");
         PSPStaker staker = r.controller.staker();

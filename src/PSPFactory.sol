@@ -16,6 +16,7 @@ import {HookMiner} from "./utils/HookMiner.sol";
 import {PSPToken} from "./PSPToken.sol";
 import {CurveHook} from "./CurveHook.sol";
 import {RoundController} from "./RoundController.sol";
+import {PSPStaker} from "./PSPStaker.sol";
 import {CurveMath} from "./libraries/CurveMath.sol";
 import {HookDeployer} from "./HookDeployer.sol";
 import {ControllerDeployer, TokenDeployer} from "./ControllerDeployer.sol";
@@ -116,6 +117,29 @@ contract PSPFactory is Ownable2Step {
 
     /// @dev Fresh referral graph per round; wallet entries bind once for that round.
     mapping(uint256 => address) public referralRegistryOf;
+
+    // ─────────────── Rounds-survived ledger (rules v4) ───────────────
+    /// @notice Total rounds each wallet has survived (staked through the
+    ///         cooldown) — bumped once per round on the wallet's first
+    ///         green deposit, by that round's controller. The clout counter.
+    mapping(address => uint256) public survivedRounds;
+    /// @dev Last round a wallet was counted for — one bump per round.
+    mapping(address => uint256) public survivedLastRoundIn;
+    /// @dev RoundControllers → their round id (bumpSurvived authorization).
+    mapping(address => uint256) public controllerRoundId;
+
+    event Survived(address indexed wallet, uint256 indexed roundId, uint256 newTotal);
+
+    /// @notice RoundController hook: count `wallet` as a survivor of the
+    ///         caller's round. Called on the wallet's first green deposit.
+    function bumpSurvived(address wallet) external {
+        uint256 rid = controllerRoundId[msg.sender];
+        if (rid == 0 || rounds[rid].controller != RoundController(msg.sender)) revert NotRoundController();
+        if (survivedLastRoundIn[wallet] == rid) return;
+        survivedLastRoundIn[wallet] = rid;
+        survivedRounds[wallet] += 1;
+        emit Survived(wallet, rid, survivedRounds[wallet]);
+    }
 
     /// @dev Minimum locked PSP to qualify as a referrer (skin in the game).
     uint256 public constant REFERRAL_MIN_STAKE = 1000e18;
@@ -225,16 +249,21 @@ contract PSPFactory is Ownable2Step {
     // config committed by hash so mid-flight gameCurve changes fail
     // closed with ReservationStale instead of birthing a mismatched set).
 
-    /// @dev Greenlist-IBCO (rules v3): the OPTIONAL csv half of the next
-    ///      round's greenlist. Owner sets before reserve/deploy; the other
-    ///      half (previous round's PSP holders) is read trustlessly at
-    ///      birth from the previous token's frozen holder map. Cleared on
-    ///      successful birth — one shot per round.
+    /// @dev Greenlist-IBCO (rules v4): the csv greenlist is ROUND 1 ONLY —
+    ///      owner sets before the genesis reserve/deploy; every later
+    ///      round's greenlist is the previous round's frozen survivor map,
+    ///      read trustlessly at birth. Cleared on successful birth — one
+    ///      shot per round.
     bytes32 public nextGreenRoot;
     uint256 public nextGreenCount;
     /// @dev Open-phase window (default 1 day; the green window rides the
     ///      packed timings slot [0]).
     uint64 public openWindowSec = 1 days;
+    /// @dev Rules v4: post-detonation exit cooldown every round runs
+    ///      before its survivors freeze. Passed to each controller at
+    ///      birth; 0 = legal (freeze allowed the instant the round dies —
+    ///      fastest rebirth).
+    uint64 public cooldownWindowSec = 1 days;
 
     struct SpawnReservation {
         uint128 fromRoundId; // destroyed round whose carry seeds this one (0 = owner genesis)
@@ -275,6 +304,7 @@ contract PSPFactory is Ownable2Step {
 
     error ReservationActive();
     error WindowTooShort(); // open-phase window under 60s
+    error SurvivorsNotFrozen(); // rules v4: rebirth requires staker.freezeSurvivors past cooldown
     error NoReservation();
     error ReservationStale();
     error PredictMismatch();
@@ -296,6 +326,7 @@ contract PSPFactory is Ownable2Step {
         if (address(from.token) == address(0)) revert RoundNotFound();
         if (!from.destroyed) revert RoundNotDestroyed();
         if (fromRoundId != currentRoundId) revert NotLatestRound();
+        _requireSurvivorsFrozen(fromRoundId);
         if (gameCurve.zones.length == 0) revert GameConfigUnset();
         if (reservation.active) revert ReservationActive();
 
@@ -362,9 +393,8 @@ contract PSPFactory is Ownable2Step {
         roundId = currentRoundId;
         hookAddr = address(rounds[roundId].hook);
     }
-
-    /// @notice Set the optional csv greenlist for the NEXT round (root +
-    ///         entry count). One shot: cleared on successful birth.
+    /// @notice Set the csv greenlist for ROUND 1 (root + count). Ignored by
+    ///         every rebirth — survivor greenlists are trustless (rules v4).
     function setNextGreenlist(bytes32 root, uint256 count) external onlyOwner {
         nextGreenRoot = root;
         nextGreenCount = count;
@@ -374,6 +404,14 @@ contract PSPFactory is Ownable2Step {
     function setOpenWindow(uint64 sec) external onlyOwner {
         if (sec < 60) revert WindowTooShort();
         openWindowSec = sec;
+    }
+
+    /// @notice Set the post-detonation exit cooldown for FUTURE rounds
+    ///         (rules v4). 0 = no cooldown (survivors may freeze immediately
+    ///         at detonation); otherwise at least 60s.
+    function setCooldownWindow(uint64 sec) external onlyOwner {
+        if (sec != 0 && sec < 60) revert WindowTooShort();
+        cooldownWindowSec = sec;
     }
 
     /// @notice Owner escape hatch: void a reservation whose committed
@@ -399,6 +437,12 @@ contract PSPFactory is Ownable2Step {
         bytes32 controllerSalt = keccak256(abi.encode(root, "controller"));
 
         address token = tokenDeployer.predictToken(tokenSalt, name, symbol, address(this));
+        // Rules v4: csv greenlist rides GENESIS only; rebirths carry the
+        // previous round's frozen survivor staker instead (read at birth).
+        bytes32 greenRootC = fromRoundId == 0 ? nextGreenRoot : bytes32(0);
+        uint256 greenCountC = fromRoundId == 0 ? nextGreenCount : 0;
+        PSPStaker prevStaker =
+            fromRoundId == 0 ? PSPStaker(address(0)) : PSPStaker(rounds[fromRoundId].controller.stakerAddress());
         address controller = controllerDeployer.predictController(
             controllerSalt,
             PSPToken(token),
@@ -409,10 +453,11 @@ contract PSPFactory is Ownable2Step {
             stakerDeployer,
             uint64(cfg.timings & CurveMath.TIMINGS_MASK), // green window
             openWindowSec,
-            nextGreenRoot,
-            nextGreenCount,
+            greenRootC,
+            greenCountC,
             0, // open per-wallet default (10 mixETH) lives in the controller
-            fromRoundId == 0 ? PSPToken(address(0)) : rounds[fromRoundId].token
+            cooldownWindowSec,
+            prevStaker
         );
         // staker + registry salts derive from the predicted controller —
         // the same derivation the controller's own constructor applies.
@@ -421,7 +466,12 @@ contract PSPFactory is Ownable2Step {
             stakerSalt, IERC20(token), IRoundController(controller), descriptor
         );
         bytes32 registrySalt = keccak256(abi.encode(controller, "psp-registry"));
-        address registry = controllerDeployer.predictRegistry(registrySalt, staker, REFERRAL_MIN_STAKE);
+        address registry = controllerDeployer.predictRegistry(
+            registrySalt,
+            staker,
+            REFERRAL_MIN_STAKE,
+            fromRoundId == 0 ? address(0) : referralRegistryOf[fromRoundId]
+        );
 
         (address hook, bytes32 hookSalt) =
             hookDeployer.mineHook(poolManager, controller, registry, cfg, deployerCutTo, HOOK_SCAN_CAP);
@@ -436,10 +486,10 @@ contract PSPFactory is Ownable2Step {
             controller: controller,
             hook: hook,
             contextHash: keccak256(
-                abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, nextGreenRoot, nextGreenCount)
+                abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, greenRootC, greenCountC, cooldownWindowSec)
             ),
-            greenRoot: nextGreenRoot,
-            greenCount: nextGreenCount,
+            greenRoot: greenRootC,
+            greenCount: greenCountC,
             active: true,
             name: name,
             symbol: symbol,
@@ -458,6 +508,17 @@ contract PSPFactory is Ownable2Step {
         cfg.timings = roundTimings;
     }
 
+    /// @dev Rules v4 rebirth gate: the dying round's survivor map must be
+    ///      frozen (staker.freezeSurvivors, past the cooldown) before any
+    ///      successor can be reserved — the frozen map IS the successor's
+    ///      greenlist and its size, so birth must never race the snapshot.
+    function _requireSurvivorsFrozen(uint256 fromRoundId) internal view {
+        if (fromRoundId == 0) return; // genesis has no predecessor
+        if (!PSPStaker(rounds[fromRoundId].controller.stakerAddress()).survivorsFrozen()) {
+            revert SurvivorsNotFrozen();
+        }
+    }
+
     /// @dev Birth phase 1: token + controller (+ staker in the controller's
     ///      constructor). Deterministic — committed salts, zero mining.
     function _birthContracts() internal {
@@ -465,7 +526,7 @@ contract PSPFactory is Ownable2Step {
         CurveMath.CurveConfig memory cfg = _configWithTimings();
         if (
             keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount)
+                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec)
             ) != r.contextHash
         ) {
             revert ReservationStale();
@@ -498,7 +559,10 @@ contract PSPFactory is Ownable2Step {
                     r.greenRoot,
                     r.greenCount,
                     0, // open per-wallet default (10 mixETH) lives in the controller
-                    r.fromRoundId == 0 ? PSPToken(address(0)) : rounds[r.fromRoundId].token
+                    cooldownWindowSec,
+                    r.fromRoundId == 0
+                        ? PSPStaker(address(0))
+                        : PSPStaker(rounds[r.fromRoundId].controller.stakerAddress())
                 )
             );
             if (c != r.controller) revert PredictMismatch();
@@ -515,14 +579,16 @@ contract PSPFactory is Ownable2Step {
         // 3. wire controller as token's controller
         token.setController(address(controller));
 
-        // 3b. referral registry
+        // 3b. referral registry (rules v4: wired to the previous round's
+        //     registry for cross-round referral carry)
         bytes32 registrySalt = keccak256(abi.encode(r.controller, "psp-registry"));
+        address prevRegistry = r.fromRoundId == 0 ? address(0) : referralRegistryOf[r.fromRoundId];
         address registry = controllerDeployer.predictRegistry(
-            registrySalt, controller.stakerAddress(), REFERRAL_MIN_STAKE
+            registrySalt, controller.stakerAddress(), REFERRAL_MIN_STAKE, prevRegistry
         );
         if (registry.code.length == 0) {
             registry = controllerDeployer.deployRegistryAt(
-                registrySalt, controller.stakerAddress(), REFERRAL_MIN_STAKE
+                registrySalt, controller.stakerAddress(), REFERRAL_MIN_STAKE, prevRegistry
             );
         }
         referralRegistryOf[r.newRoundId] = registry;
@@ -552,7 +618,7 @@ contract PSPFactory is Ownable2Step {
         CurveMath.CurveConfig memory cfg = _configWithTimings();
         if (
             keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount)
+                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec)
             ) != r.contextHash
         ) {
             revert ReservationStale();
@@ -566,6 +632,12 @@ contract PSPFactory is Ownable2Step {
         // 5. wiring
         controller.setHook(hook);
         controller.setFactoryRoundId(r.newRoundId);
+
+        // Rules v4 auto-roll: the newborn successor becomes the dying round's
+        // sole roll sweeper (set once, directly on the dying round's staker).
+        if (r.fromRoundId != 0) {
+            PSPStaker(rounds[r.fromRoundId].controller.stakerAddress()).setRollSuccessor(address(controller));
+        }
 
         // Factory-held funds join the successor's uncapped pooled buy.
         // Old-round redemption backing remains in its hook. Seed before pool
@@ -609,6 +681,7 @@ contract PSPFactory is Ownable2Step {
             symbol: r.symbol
         });
         currentRoundId = r.newRoundId;
+        controllerRoundId[address(controller)] = r.newRoundId;
         if (r.fromRoundId != 0) {
             emit ETHCarried(r.fromRoundId, r.newRoundId, carry);
         }
@@ -636,6 +709,7 @@ contract PSPFactory is Ownable2Step {
         if (address(from.token) == address(0)) revert RoundNotFound();
         if (!from.destroyed) revert RoundNotDestroyed();
         if (fromRoundId != currentRoundId) revert NotLatestRound();
+        _requireSurvivorsFrozen(fromRoundId);
         if (gameCurve.zones.length == 0) revert GameConfigUnset();
 
         newRoundId = currentRoundId + 1;

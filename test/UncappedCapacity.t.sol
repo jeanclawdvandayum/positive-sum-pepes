@@ -173,6 +173,8 @@ contract UncappedCapacityTest is Test {
         round.controller.detonate{gas: 1_000_000}();
         uint256 oversized = type(uint256).max / 2;
         mix.mint(address(factory), oversized);
+        vm.warp(round.controller.cooldownEnd());
+        PSPStaker(round.controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) factory.birthStep();
         PSPFactory.Round memory next = factory.getRound(2);

@@ -24,6 +24,10 @@ interface IRoundController {
     function flatTime() external view returns (uint256);
     function VEST_DURATION() external view returns (uint256);
 
+    // ── Survivor greenlist (rules v4): the post-detonation cooldown the
+    //    staker's freeze gate reads ──
+    function cooldownDuration() external view returns (uint256);
+
     // ── Destruction-governance withdraw locks — REMOVED (CLOCK-REDESIGN
     //    §4): the vote-liveness view, the proposal counter, and both
     //    vote-commitment maps died with the carpet vote. The detonation

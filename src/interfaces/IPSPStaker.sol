@@ -22,6 +22,7 @@ interface IPSPStaker {
     function positions(uint256 pepeId) external view returns (PositionView memory);
     function primaryOf(address user) external view returns (uint256);
     function stakedTotalOf(address user) external view returns (uint256);
+    function livePrimaryOf(address user) external view returns (uint256);
     function claimFeesTo(uint256 pepeId, address to) external;
     function claimAllTo(uint256[] calldata pepeIds, address to) external;
     function stakeFor(address user, uint256 pepeId, uint256 amount) external;

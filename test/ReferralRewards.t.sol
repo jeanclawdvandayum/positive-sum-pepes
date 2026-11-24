@@ -230,6 +230,8 @@ contract ReferralRewardsTest is RealV4Base {
         controller.detonate{gas: 1_000_000}();
         vm.prank(bob);
         staking.withdraw(referrerId);
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) factory.birthStep{gas: 12_000_000}();
         PSPReferralRegistry next = PSPReferralRegistry(factory.referralRegistryOf(2));

@@ -74,7 +74,7 @@ contract FeeImmediacyTest is Test {
         pspToken = new PSPToken("Positive Sum Pepes", "PSP", address(this));
         controller =
             new RoundController(pspToken, IERC20(address(mixETH)), params, address(mockFactory), address(0), new StakerDeployer(),
-                1 days, 1 days, bytes32(0), 0, 0, PSPToken(address(0)));
+                1 days, 1 days, bytes32(0), 0, 0, 0, PSPStaker(address(0)));
         pspToken.setController(address(controller));
         stakerV = controller.staker();
 

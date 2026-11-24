@@ -137,7 +137,7 @@ contract BaseSepoliaReleaseTest is Test {
         assertEq(c.r.hook.FEE_BPS_ABOVE_WAVE(), 250);
         assertEq(c.r.hook.STAKER_BPS(), 6000);
         assertEq(c.r.hook.POT_BPS(), 3500);
-        assertEq(c.r.controller.PREDEPOSIT_RULES_VERSION(), 3);
+        assertEq(c.r.controller.PREDEPOSIT_RULES_VERSION(), 4);
         assertEq(c.staker.PEPE_DNA_VERSION(), 3);
         assertEq(c.registry.PURCHASE_REFERRAL_VERSION(), 1);
         assertEq(c.reinvestor.ATTRIBUTION_VERSION(), 1);
@@ -256,6 +256,8 @@ contract BaseSepoliaReleaseTest is Test {
     function _freshReferralReset(ReleaseContext memory c) internal {
         skip(c.r.hook.detonationAt() - block.timestamp);
         c.r.controller.detonate{gas: 1_000_000}();
+        vm.warp(c.r.controller.cooldownEnd());
+        PSPStaker(c.r.controller.stakerAddress()).freezeSurvivors();
         c.factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) c.factory.birthStep{gas: 12_000_000}();
         assertEq(c.factory.currentRoundId(), 2);

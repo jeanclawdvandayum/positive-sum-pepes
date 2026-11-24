@@ -16,6 +16,7 @@ import {CurveMath} from "../src/libraries/CurveMath.sol";
 import {RoundController} from "../src/RoundController.sol";
 import {TokenDeployer} from "../src/ControllerDeployer.sol";
 import {PSPToken} from "../src/PSPToken.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 
 import {MockMixETH} from "./mocks/MockMixETH.sol";
 import {MockPoolManager} from "./mocks/MockPoolManager.sol";
@@ -131,14 +132,14 @@ contract DeployGasSpread is Test {
             g0 = gasleft();
             RoundController ctl = factory.controllerDeployer().deployController(
                 tok, IERC20(address(mixETH)), cfg, address(factory), factory.descriptor(), factory.stakerDeployer(),
-                1 days, 1 days, bytes32(0), 0, 0, PSPToken(address(0))
+                1 days, 1 days, bytes32(0), 0, 0, 0, PSPStaker(address(0))
             );
             uint256 gCtl = g0 - gasleft();
             if (gCtl < loCtl) loCtl = gCtl;
             if (gCtl > hiCtl) hiCtl = gCtl;
 
             g0 = gasleft();
-            address reg = factory.controllerDeployer().deployRegistry(ctl.stakerAddress(), factory.REFERRAL_MIN_STAKE());
+            address reg = factory.controllerDeployer().deployRegistry(ctl.stakerAddress(), factory.REFERRAL_MIN_STAKE(), address(0));
             uint256 gReg = g0 - gasleft();
             if (gReg < loReg) loReg = gReg;
             if (gReg > hiReg) hiReg = gReg;

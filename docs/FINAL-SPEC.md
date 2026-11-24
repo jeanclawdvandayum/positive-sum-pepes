@@ -104,3 +104,123 @@ Each round's referral registry holds the mixETH allocated to eligible referrers.
 Earned rewards belong to the wallet that owned the referral NFT at accrual. An NFT transfer changes the recipient of future rewards. Existing credits stay with their original recipient, even after all of that recipient's NFTs move. Claims remain open after detonation and after successor rounds launch.
 
 The 60% staker share, 35% base pot share, 5% referral allocation, and 1% unattributed deployer credit retain their current rules. Missing tiers and rounding retain their existing treatment. Referral credits stay separate from lePSP trading fees, pot claims, and deployer credit. Existing deployments continue direct referral payouts until replaced with a fresh deployment.
+
+## Survivor greenlist — round cooldown and rebirth (version 4, October 2026)
+
+These rules apply to fresh deployments after the rules-v4 change. Rounds deployed
+before it keep their deployed rules (csv ∪ prev-round holder greenlists, in-tx
+rebirth) for reading.
+
+### The cooldown
+
+Detonation no longer births the successor. At zero, `detonate()` halts trading,
+flattens the curve, opens every lock and marks the round destroyed — then the
+round enters its **exit cooldown** of `COOLDOWN_DURATION` (a deployment knob on
+the factory, `cooldownWindowSec`, default 1 day; 0 is legal and means no
+cooldown). During the cooldown, positions exit exactly as before: fee claims,
+flat-curve withdrawal and fee-free redemption stay open — indefinitely, as
+always.
+
+At `flatTime + COOLDOWN_DURATION` anyone may call `freezeSurvivors()` on the
+round's staker. That permissionless, idempotent call snapshots the **survivor
+map**: every wallet holding staked principal at that moment. The snapshot is
+final — later withdrawals do not remove membership.
+
+### Survivors are the greenlist
+
+A round's greenlist is:
+
+- **Round 1:** the csv Merkle root (unchanged).
+- **Every later round:** exactly the previous round's frozen survivor map. No
+  csv, no proofs — green deposits pass an empty proof array. A csv set for a
+  rebirth is ignored.
+
+`GREEN_PER_WALLET` remains `500 mixETH / N`, with N = csv entries (round 1) or
+the frozen survivor count (later rounds). Zero survivors mean no green phase —
+the whole window is open.
+
+Membership tracks **live positions**, not token balances: a claimed-and-parked
+genesis share counts (it is a staked position); loose PSP never staked does
+not; a wallet that withdrew everything before the freeze does not. Selling a
+live position NFT during the cooldown transfers its survivor status to the
+buyer. Staking is dead after detonation, so survivor status cannot be farmed
+with post-flat OTC tokens; the one exception is `claimGenesisShare` — an
+unclaimed IBCO share is prepaid and capped, so claiming it during the cooldown
+still earns survivor status.
+
+### Rebirth after the freeze
+
+The successor round's birth is gated on the freeze: `reserveSpawn` and
+`spawnNextRound` revert `SurvivorsNotFrozen` until the dying round's map is
+snapshotted. The rebirth chain is permissionless — whoever wants round N+1 to
+exist pays `freezeSurvivors` → `reserveSpawn` → `birthStep` ×3 (or the composed
+`spawnNextRound` on uncapped chains). Nothing is time-locked beyond the
+cooldown itself: if nobody acts, the graveyard simply persists with redemption
+open.
+
+### Rounds survived
+
+The factory keeps a per-wallet ledger: `survivedRounds` counts each round the
+wallet came back to via a green deposit (once per round, on the first such
+deposit). It is the clout counter — surviving-and-returning streaks grow it;
+exiting the graveyard or entering through the open phase does not.
+
+### Referral carry
+
+Wallet-level direct referral edges survive round boundaries. A trader with no
+recorded entry this round defaults to their previous round's referrer,
+resolved to that wallet's first live position this round (tier 1 only; deeper
+tiers ride this round's own recorded edges). The carried referrer must hold at
+least the minimum referrer stake this round, or the carry lapses and the
+unattributed share flows to the pot. A fresh recorded link always overrides
+the carry.
+
+### Auto-roll into the next IBCO
+
+Survival is not merely eligibility — a position that rides out the cooldown is
+**rolled into the successor's IBCO with its capital**. After the freeze,
+rolling is permissionless and pays only ever the position's owner:
+
+- `staker.rollPositions(ids)` — for each staked position: accrued fees settle
+  to the owner, the stake unwinds, and the principal PSP is redeemed
+  fee-free against the frozen curve (`redeemBacking` — flat payout per PSP
+  never changes after death, so when a roll executes is value-neutral). The
+  mixETH escrows on the dying round's staker as `rolledMix[owner]`.
+- `controller.rollGenesisShare(user)` — the same for a parked, unclaimed IBCO
+  share; a wallet's own post-freeze `claimPredepositPSP` routes here too (no
+  NFT is minted into a greenlist that already froze).
+
+Keepers, altruists or the owners themselves drive rolls (identical
+permissionless model to `freezeSurvivors`/`reserveSpawn`/`birthStep` — the
+rebirth chain already needs a driver). A position nobody rolls simply remains
+a normal graveyard position: withdrawal and redemption stay open forever.
+
+At the successor's birth, the factory designates it the dying round's sole
+roll sweeper. Its `launchPooledBuy` then sweeps the whole escrow in one
+transaction into the **green tranche**: rolled boot pays the same 10%
+genesis pot fee as every other deposit and buys in the first (cheapest)
+curve segment. Per-wallet shares are exact pro-rata:
+`greenPSPSnapshot × rolledMix[w] / (fresh green + rolled boot)` — claimed
+lazily through the ordinary `claimPredepositPSP`, which also counts the
+wallet's return in the factory's `survivedRounds` ledger. Rolled capital is
+uncapped (it is a conversion, not a raise); fresh green deposits keep their
+`500/N` cap alongside it.
+
+### The change-of-mind window
+
+Until the exact launch transaction, **every IBCO participant can walk away**:
+
+- `controller.withdrawPredeposit(amount)` — any depositor, greenlisted or
+  not, takes deposits back in full (pre-launch there is no curve, so there
+  is nothing to pro-rate). Withdrawals burn the green leg first; all caps
+  key off current balances, so withdraw-and-redeposit cycles can never
+  exceed what a straight deposit could. The per-pepe art reservation stays.
+- `staker.unroll()` — rolled capital bails identically: the full escrow
+  returns as mixETH. After the sweep (the successor's launch), both doors
+  close: the value is committed to the round, and rolled wallets are
+  ordinary shareholders who claim and, if they still want out, exit through
+  the round itself.
+
+The window is the safety valve that makes auto-roll fair: nobody is trapped
+in the next round — rollover is simply the default, and walking away is one
+permissionless transaction until the curve launches.
