@@ -58,6 +58,17 @@ else
   sleep 2
 fi
 
+# Mine assist: anvil 1.5.1 intermittently stops auto-mining after the
+# evm_setTime/evm_mine probes (seen 2026-11-24: txs sit in the pool while forge
+# polls receipts forever). Anything still pending after a 1s look is mined here.
+( while true; do
+    sleep 1
+    P=$(cast rpc txpool_status --rpc-url "$RPC" 2>/dev/null | jq -r '.pending, .queued' 2>/dev/null | grep -v '^0x0$' | head -1 || true)
+    [ -n "${P:-}" ] && cast rpc evm_mine --rpc-url "$RPC" >/dev/null 2>&1 || true
+  done ) &
+MINE_PID=$!
+trap '[ -n "${ANVIL_PID:-}" ] && kill $ANVIL_PID 2>/dev/null; [ -n "${MINE_PID:-}" ] && kill $MINE_PID 2>/dev/null; true' EXIT
+
 TS() { cast block latest --rpc-url "$RPC" -f timestamp; }
 
 # evm_setTime unit probe (anvil builds differ: seconds vs milliseconds)
@@ -122,6 +133,7 @@ if [ -n "$RD_TX" ] && [ "$RD_TX" != "null" ]; then receipt "genesis deployRound 
 # addresses are entropy-salted — the deploying script's sim state diverges
 # from the broadcast, so round-dependent ctor args must come from chain)
 PSP_FACTORY="$FACTORY" PSP_ZAPIN="$ZAPIN" \
+PSP_GREEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_COOLDOWN_SEC=0 \
   forge script DeployReinvestor --rpc-url "$RPC" --broadcast --private-key "$K_OWNER" \
   2>&1 | tee /tmp/psp-e2e-reinvestor.log >/dev/null
 RI_TX=$(jq -r '.transactions[0].hash // empty' broadcast/DeployReinvestor.s.sol/31337/run-latest.json 2>/dev/null)
@@ -190,7 +202,7 @@ receipt "detonate→halt+flatten+mark (rando)" "$DET_TX"
 # (instant freeze) — on a real cooldown, warp to cooldownEnd first.
 R1_STAKER=$(cast call "$R1_CTRL" "stakerAddress()(address)" --rpc-url "$RPC" | awk '{print $1}')
 COOLDOWN_END=$(cast call "$R1_CTRL" "cooldownEnd()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
-NOW=$(cast block latest --rpc-url "$RPC" -j | jq -r .timestamp)
+NOW=$(TS)
 if [ "$NOW" -lt "$COOLDOWN_END" ]; then
   warp_to "$COOLDOWN_END"
 fi
