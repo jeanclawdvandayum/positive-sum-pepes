@@ -77,10 +77,15 @@ cast rpc evm_setTime --rpc-url "$RPC" $((T0 + 100)) >/dev/null
 cast rpc evm_mine --rpc-url "$RPC" >/dev/null
 if [ $(( $(TS) - T0 )) -gt 10000 ]; then TUNIT=1000; else TUNIT=1; fi
 echo "▪ evm_setTime unit: ${TUNIT}"
+# evm_setTime leaves automine OFF on this anvil build (1.5.1) — re-arm after
+# every time probe/warp; the mine assist above is the safety net for the
+# receipt-poller wedge that a dead automine produces inside forge broadcasts.
+cast rpc evm_setAutomine true --rpc-url "$RPC" >/dev/null
 
 warp_to() { # warp_to <absolute-seconds>
   cast rpc evm_setTime --rpc-url "$RPC" $(( $1 * TUNIT )) >/dev/null
   cast rpc evm_mine --rpc-url "$RPC" >/dev/null
+  cast rpc evm_setAutomine true --rpc-url "$RPC" >/dev/null
 }
 
 RECEIPTS=/tmp/psp-e2e-receipts.txt
