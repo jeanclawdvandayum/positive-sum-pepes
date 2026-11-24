@@ -18,7 +18,7 @@ for artifact in sorted(Path('out').glob('*.sol/*.json')):
         continue
     assert n <= 24576, f'{artifact.stem}: runtime {n} exceeds EIP-170'
     assert i <= 49152, f'{artifact.stem}: initcode {i} exceeds EIP-3860 before constructor args'
-    if artifact.stem in ('CurveHook', 'PSPFactory', 'HookDeployer', 'HookInitCode'):
+    if artifact.stem in ('CurveHook', 'PSPFactory', 'HookDeployer', 'HookInitCode', 'ControllerInitCode'):
         assert n < 24076, f'{artifact.stem}: less than 500 bytes runtime headroom'
         print(f'{artifact.stem}: runtime {n}, initcode {i}')
     elif artifact.stem == 'SineV3Math':

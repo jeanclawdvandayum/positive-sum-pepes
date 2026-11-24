@@ -3,8 +3,10 @@ pragma solidity 0.8.26;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 
+import {ControllerInitCode} from "./ControllerInitCode.sol";
 import {RoundController} from "./RoundController.sol";
 import {PSPToken} from "./PSPToken.sol";
+import {PSPStaker} from "./PSPStaker.sol";
 import {ReferralRegistryInitCode} from "./ReferralRegistryInitCode.sol";
 import {StakerDeployer} from "./StakerDeployer.sol";
 import {CurveMath} from "./libraries/CurveMath.sol";
@@ -23,8 +25,12 @@ contract ControllerDeployer {
     /// @notice Immutable creation-code helper shared by registry prediction and deployment.
     ReferralRegistryInitCode public immutable registryInitOracle;
 
+    /// @notice Immutable creation-code oracle for RoundController (AUD-10 shards).
+    ControllerInitCode public immutable controllerInitOracle;
+
     constructor() {
         registryInitOracle = new ReferralRegistryInitCode();
+        controllerInitOracle = new ControllerInitCode();
     }
 
     /// @dev EIP-170 shrink (2026-08-19, wave2b): deployController's ABI
@@ -54,7 +60,8 @@ contract ControllerDeployer {
         bytes32 greenRoot,
         uint256 csvCount,
         uint256 openPerWalletWad,
-        PSPToken prevToken
+        uint64 cooldownSec,
+        PSPStaker prevStaker
     ) external payable returns (RoundController controller) {
         // EIP-170 shrink (2026-08-19, wave2b): the five params are ABI-
         // decoded on the wire but never touched by the body — the calldata
@@ -62,7 +69,7 @@ contract ControllerDeployer {
         // are type-for-type identical). Params are `calldata` so solc emits
         // no memory decoder; the body appends raw calldata to the embedded
         // creation program and CREATEs directly.
-        bytes memory initCode = type(RoundController).creationCode;
+        bytes memory initCode = controllerInitOracle.creationCode();
         assembly ("memory-safe") {
             // append calldata (args) after the creation program, patch length
             let len := mload(initCode)
@@ -111,7 +118,8 @@ contract ControllerDeployer {
         bytes32 greenRoot,
         uint256 csvCount,
         uint256 openPerWalletWad,
-        PSPToken prevToken
+        uint64 cooldownSec,
+        PSPStaker prevStaker
     ) external payable returns (RoundController controller) {
         // Re-encode from scratch — NOT the raw-calldata trick: a leading
         // static salt word shifts every dynamic-type head offset by 32,
@@ -119,12 +127,9 @@ contract ControllerDeployer {
         // constructor mis-pointed args (pinned by DebugControllerAt,
         // 2026-08-30). A fresh abi.encode is correct by construction and
         // bit-identical to predictController's initCode hash.
-        bytes memory initCode = bytes.concat(
-            type(RoundController).creationCode,
-            abi.encode(
-                token, mixETH, config, ownerFactory, descriptor, stakerDeployer,
-                greenSec, openSec, greenRoot, csvCount, openPerWalletWad, prevToken
-            )
+        bytes memory initCode = controllerInitOracle.controllerInitCode(
+            token, mixETH, config, ownerFactory, descriptor, stakerDeployer,
+            greenSec, openSec, greenRoot, csvCount, openPerWalletWad, cooldownSec, prevStaker
         );
         assembly ("memory-safe") {
             controller := create2(callvalue(), add(initCode, 0x20), mload(initCode), salt)
@@ -157,18 +162,16 @@ contract ControllerDeployer {
         bytes32 greenRoot,
         uint256 csvCount,
         uint256 openPerWalletWad,
-        PSPToken prevToken
+        uint64 cooldownSec,
+        PSPStaker prevStaker
     ) external view returns (address) {
         return address(uint160(uint256(keccak256(abi.encodePacked(
             bytes1(0xff),
             address(this),
             salt,
-            keccak256(abi.encodePacked(
-                type(RoundController).creationCode,
-                abi.encode(
-                    token, mixETH, config, ownerFactory, descriptor, stakerDeployer,
-                    greenSec, openSec, greenRoot, csvCount, openPerWalletWad, prevToken
-                )
+            keccak256(controllerInitOracle.controllerInitCode(
+                token, mixETH, config, ownerFactory, descriptor, stakerDeployer,
+                greenSec, openSec, greenRoot, csvCount, openPerWalletWad, cooldownSec, prevStaker
             ))
         )))));
     }
@@ -182,22 +185,22 @@ contract ControllerDeployer {
     // record() or buyWithMix(); no mining needed — the registry has no permissioned
     // surface worth squatting.
 
-    function deployRegistry(address staker, uint256 minStakePSP)
+    function deployRegistry(address staker, uint256 minStakePSP, address prevRegistry)
         external
         returns (address registry)
     {
-        bytes memory initCode = registryInitOracle.registryInitCode(staker, minStakePSP);
+        bytes memory initCode = registryInitOracle.registryInitCode(staker, minStakePSP, prevRegistry);
         assembly ("memory-safe") {
             registry := create(0, add(initCode, 0x20), mload(initCode))
         }
         _requireRegistry(registry);
     }
 
-    function deployRegistryAt(bytes32 salt, address staker, uint256 minStakePSP)
+    function deployRegistryAt(bytes32 salt, address staker, uint256 minStakePSP, address prevRegistry)
         external
         returns (address registry)
     {
-        bytes memory initCode = registryInitOracle.registryInitCode(staker, minStakePSP);
+        bytes memory initCode = registryInitOracle.registryInitCode(staker, minStakePSP, prevRegistry);
         assembly ("memory-safe") {
             registry := create2(0, add(initCode, 0x20), mload(initCode), salt)
         }
@@ -216,7 +219,7 @@ contract ControllerDeployer {
         revert DeployFailed();
     }
 
-    function predictRegistry(bytes32 salt, address staker, uint256 minStakePSP)
+    function predictRegistry(bytes32 salt, address staker, uint256 minStakePSP, address prevRegistry)
         external
         view
         returns (address)
@@ -225,7 +228,7 @@ contract ControllerDeployer {
             bytes1(0xff),
             address(this),
             salt,
-            keccak256(registryInitOracle.registryInitCode(staker, minStakePSP))
+            keccak256(registryInitOracle.registryInitCode(staker, minStakePSP, prevRegistry))
         )))));
     }
 }
