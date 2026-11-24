@@ -266,6 +266,15 @@ contract FactoryTest is Test {
         vm.prank(attacker); // anyone
         controller.detonate();
 
+        // rules v4: detonation no longer births — complete the permissionless
+        // rebirth chain (freeze at cooldown end → reserve → birth).
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
+        factory.reserveSpawn(1);
+        factory.birthStep();
+        factory.birthStep();
+        factory.birthStep();
+
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Flat), "round flat (hook stays Flat; redemption is indefinite)");
         assertGt(controller.flatTime(), 0, "flatTime set (locks open)");
         assertTrue(factory.getRound(1).destroyed, "round 1 flagged destroyed on the factory");

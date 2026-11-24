@@ -82,12 +82,16 @@ contract ZapSwapsTest is Test {
         if (c0 > c1) (c0, c1) = (c1, c0);
         poolKey = PoolKey({currency0: c0, currency1: c1, fee: 0x800000, tickSpacing: 60, hooks: hook});
 
-        // Bob bootstraps: predeposit + launch
-        mixETH.transfer(bob, 100e18);
-        vm.startPrank(bob);
-        mixETH.approve(address(controller), 100e18);
-        controller.predeposit(100e18);
-        vm.stopPrank();
+        // Bob bootstraps: predeposit + launch. Rules v3+: the open tranche's
+        // per-wallet cap is 10 mixETH, so a 100-mix boot rides ten wallets.
+        for (uint256 w; w < 10; ++w) {
+            address wallet = makeAddr(string.concat("boot", vm.toString(w)));
+            mixETH.transfer(wallet, 10e18);
+            vm.startPrank(wallet);
+            mixETH.approve(address(controller), 10e18);
+            controller.predeposit(10e18);
+            vm.stopPrank();
+        }
 
         vm.prank(address(factory));
         controller.launchPooledBuy();
@@ -200,7 +204,7 @@ contract ZapSwapsTest is Test {
     // ═══════════════════════════════════════════════════════════════
 
     function test_Fork_BuyWithMixAndSellToMix() public {
-        // bob predeposited everything in setUp; refresh his mixETH
+        // bob holds no mixETH after the ten-wallet boot in setUp; refresh him
         mixETH.transfer(bob, 10e18);
 
         // bob buys PSP straight from his mixETH balance

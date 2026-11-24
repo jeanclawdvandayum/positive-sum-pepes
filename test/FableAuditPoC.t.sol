@@ -133,16 +133,17 @@ contract FableAuditPoC is RealV4Base {
     function test_F4_RebirthPreLaunchMinimumAndPredepositGas() public {
         skip(hook.detWindow() + 1);
         controller.detonate();
-        assertEq(factory.currentRoundId(), 2, "F4: successor born in detonate()");
+        _birthSuccessor(); // rules v4: detonate only marks; the chain births
+        assertEq(factory.currentRoundId(), 2, "F4: successor born after the v4 chain");
 
         PSPFactory.Round memory r2 = factory.getRound(2);
         assertFalse(r2.hook.poolInitialized());
         assertEq(r2.hook.ticketPrice(), 0.005 ether, "F4: pre-launch spot = 0.005");
         assertEq(r2.hook.MIN_BUY_INPUT(), 0.005 ether, "F4: pre-launch minimum = 0.005");
 
-        // rules v3: carol is not a round-1 holder — the green window
-        // (previous-round holders only) passes before her open deposits
-        skip(r2.controller.GREEN_DURATION() + 1);
+        // rules v3: carol is not a round-1 survivor staker — enter the open
+        // tranche (rootless rounds are open-phase whole-way)
+        _enterOpenPhase(r2.controller);
 
         vm.startPrank(carol);
         mixETH.approve(address(r2.controller), type(uint256).max);
@@ -209,8 +210,9 @@ contract FableAuditPoC is RealV4Base {
         // fresh tiny round: detonate round 1, spawn round 2, seed 0.05 mixETH
         skip(hook.detWindow() + 1);
         controller.detonate();
+        _birthSuccessor(); // rules v4: detonate only marks; the chain births
         PSPFactory.Round memory r2 = factory.getRound(2);
-        skip(r2.controller.GREEN_DURATION() + 1); // carol: open phase only
+        _enterOpenPhase(r2.controller); // carol: open phase only
         vm.startPrank(carol);
         mixETH.approve(address(r2.controller), type(uint256).max);
         r2.controller.predeposit(0.05e18);

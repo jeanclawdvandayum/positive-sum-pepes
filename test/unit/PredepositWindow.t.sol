@@ -138,7 +138,7 @@ contract PredepositWindowTest is Test {
         (uint256 credited,,) = controller.predeposits(alice);
         assertEq(credited, amount);
         assertEq(controller.totalPredepositMixETH(), amount);
-        assertEq(controller.PREDEPOSIT_RULES_VERSION(), 3);
+        assertEq(controller.PREDEPOSIT_RULES_VERSION(), 4);
     }
 
     function testOneWeiAndPredepositForAreAccepted() public {

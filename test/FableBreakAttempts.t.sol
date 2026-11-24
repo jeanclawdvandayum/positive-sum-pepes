@@ -257,20 +257,24 @@ contract FableBreakAttempts is RealV4Base {
         controller.detonate();
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Flat));
         assertEq(factory.currentRoundId(), 1, "spawn bounced on ReservationActive");
-        // recovery: void, permissionless reserve + birth
+        // recovery: void the pending reservation; round-1 exits work during
+        // the cooldown window (claims mint NFTs until the survivors freeze;
+        // after the freeze they roll into the successor — SurvivorGreenlist)
         factory.voidReservation();
-        vm.prank(dave);
-        factory.reserveSpawn(1);
-        vm.prank(dave);
-        factory.birthRound();
-        assertEq(factory.currentRoundId(), 2, "successor born permissionlessly");
-        // and round-1 exits still work
         vm.prank(bob); controller.claimPredepositPSP();
         uint256 id = staker.primaryOf(bob);
         vm.prank(bob); staker.withdraw(id);
         uint256 bobPsp = pspToken.balanceOf(bob);
         vm.prank(bob); hook.redeemBacking(bobPsp);
         assertEq(pspToken.totalSupply(), 0);
+        // then the rules-v4 permissionless chain closes the loop
+        vm.warp(controller.cooldownEnd());
+        staker.freezeSurvivors();
+        vm.prank(dave);
+        factory.reserveSpawn(1);
+        vm.prank(dave);
+        factory.birthRound();
+        assertEq(factory.currentRoundId(), 2, "successor born permissionlessly");
     }
 
     /// B2: drive the reserve deep below the launch backing with repeated
@@ -419,6 +423,7 @@ contract FableBreakAttempts is RealV4Base {
     function test_B7_EmptySuccessorIsRecoverableByAnyone() public {
         vm.warp(hook.detonationAt());
         controller.detonate();
+        _birthSuccessor(); // rules v4: detonate only marks; the chain births
         PSPFactory.Round memory r2 = factory.getRound(2);
         RoundController c2 = r2.controller;
         // zero boot cannot launch even after the window
@@ -426,8 +431,9 @@ contract FableBreakAttempts is RealV4Base {
         vm.expectRevert();
         c2.launchPooledBuy();
         // rules v3: deposits end with the window — step back into the
-        // open phase, seed one wei, then ride the window out
-        vm.warp(c2.predepositStartTime() + c2.GREEN_DURATION() + 1);
+        // open phase (rootless rounds are open whole-way), seed one wei,
+        // then ride the window out
+        _enterOpenPhase(c2);
         vm.startPrank(dave);
         mixETH.approve(address(c2), 1);
         c2.predeposit(1);
@@ -541,7 +547,9 @@ contract FableBreakAttempts is RealV4Base {
         _buy(alice, 100e18); // fees accrue to the genesis position
         vm.warp(hook.detonationAt());
         controller.detonate();
-        assertEq(factory.currentRoundId(), 2);
+        // rules v4: the post-death cooldown window is when round-1 exits
+        // happen — claims mint NFTs until the survivors freeze (after the
+        // freeze a parked share rolls into the successor instead)
         vm.prank(alice); vm.expectRevert(RoundController.ZeroAmount.selector); controller.claimPredepositPSP();
         uint256 before = mixETH.balanceOf(bob);
         vm.prank(bob); controller.claimPredepositPSP();
@@ -551,6 +559,10 @@ contract FableBreakAttempts is RealV4Base {
         assertEq(amt, controller.genesisPSPSnapshot(), "sole depositor gets the whole genesis");
         vm.prank(bob); staker.withdraw(id);
         vm.prank(bob); hook.redeemBacking(amt);
+        assertEq(pspToken.balanceOf(bob), 0, "late redeemer made whole");
+        // ...and the loop still closes afterwards (rootless successor)
+        _birthSuccessor();
+        assertEq(factory.currentRoundId(), 2);
     }
 }
 

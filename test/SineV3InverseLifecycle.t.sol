@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {RealV4Base} from "./RealV4Lifecycle.t.sol";
 import {PSPFactory} from "../src/PSPFactory.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {ISineV3Math} from "../src/interfaces/ISineV3Math.sol";
@@ -15,6 +16,8 @@ contract SineV3InverseLifecycleTest is RealV4Base {
         // Create a successor with the small launch from the review counterexample.
         vm.warp(hook.detonationAt());
         controller.detonate{gas: 2_000_000}();
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(factory.currentRoundId());
         for (uint256 i; i < 3; ++i) {
             factory.birthStep();
@@ -30,9 +33,10 @@ contract SineV3InverseLifecycleTest is RealV4Base {
         poolKey = PoolKey({currency0: c0, currency1: c1, fee: 0x800000, tickSpacing: 60, hooks: hook});
 
         uint256 grossDeposit = 1_111_111_111_111;
-        // rules v3: round 2 opens with a GREEN window (round-1 holders);
-        // the tester never held PSP — wait it out, then deposit in open
-        skip(controller.GREEN_DURATION() + 1);
+        // rules v3: round 2 opens with a GREEN window (round-1 survivor
+        // stakers); the tester never staked — enter the open tranche from
+        // the birth block (rootless rounds are open-phase whole-way)
+        _enterOpenPhase(controller);
         mixETH.approve(address(controller), grossDeposit);
         controller.predeposit(grossDeposit);
         vm.prank(address(factory));

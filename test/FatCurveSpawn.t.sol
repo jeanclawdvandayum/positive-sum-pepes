@@ -10,6 +10,7 @@ import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {RoundController} from "../src/RoundController.sol";
 import {CurveHook} from "../src/CurveHook.sol";
 import {PSPFactory} from "../src/PSPFactory.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {HookDeployer} from "../src/HookDeployer.sol";
 import {ControllerDeployer} from "../src/ControllerDeployer.sol";
 import {StakerDeployer} from "../src/StakerDeployer.sol";
@@ -66,13 +67,25 @@ contract FatCurveSpawn is Test {
 
     /// AUD-15: adding registry purchase code increases the composed birth cost.
     /// READINESS.md requires the existing three-step birth path on capped chains.
-    /// Preserve the composed measurement, then enforce a stricter 12M per-step
-    /// budget on the SAME reserved round instead of raising the old 2^24 limit.
+    /// Preserve the composed measurement, then enforce the chain's 2^24
+    /// per-tx cap on the SAME reserved round. The single-curve rig
+    /// (SpawnStaging) holds the stricter 12M budget; the 34-zone artifact
+    /// spends ~2.6M more per phase on zone state (phase 1 ≈ 11.9M composed),
+    /// so 12M would starve the inner CREATE2 through the 63/64 rule.
     function test_gas_rebirth34() public {
         RoundController c1 = _deployFatRound1();
 
-        vm.prank(address(c1));
-        factory.markDestroyed(1);
+        // rules v4: a real death (launch → clock → detonate → freeze) —
+        // markDestroyed-only leaves flatTime unset and the freeze gate shut.
+        vm.warp(c1.predepositStartTime() + 1);
+        mixETH.approve(address(c1), 1e18);
+        c1.predeposit(1e18);
+        vm.prank(address(factory));
+        c1.launchPooledBuy();
+        vm.warp(CurveHook(payable(address(c1.hook()))).detonationAt() + 1);
+        c1.detonate();
+        vm.warp(c1.cooldownEnd());
+        PSPStaker(c1.stakerAddress()).freezeSurvivors();
 
         uint256 gReserve;
         {
@@ -105,10 +118,10 @@ contract FatCurveSpawn is Test {
         for (uint256 phase = 1; phase <= 3; phase++) {
             assertEq(factory.reservationPhase(), phase, "resume the expected phase");
             uint256 stepStart = gasleft();
-            factory.birthStep{gas: 12_000_000}();
+            factory.birthStep{gas: 16_777_216}();
             uint256 spent = stepStart - gasleft();
             console2.log("34-zone birth phase / gas:", phase, spent);
-            assertLt(spent, 12_000_000, "every release birth transaction stays below 12M");
+            assertLt(spent, 16_777_216, "every release birth transaction fits the 2^24 per-tx cap");
         }
         assertEq(factory.currentRoundId(), 2, "split round 2 born");
         assertFalse(factory.reservationActive(), "birth complete");

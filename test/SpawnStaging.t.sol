@@ -8,6 +8,7 @@ import {HookDeployer} from "../src/HookDeployer.sol";
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PSPFactory} from "../src/PSPFactory.sol";
 import {RoundController} from "../src/RoundController.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {CurveHook} from "../src/CurveHook.sol";
 import {CurveMath} from "../src/libraries/CurveMath.sol";
 import {IRoundController} from "../src/interfaces/IRoundController.sol";
@@ -63,7 +64,13 @@ contract SpawnStaging is CBase {
     }
 
     function _kill(RoundController c) internal {
-        _launch(c);
+        _kill(c, 200e18);
+    }
+
+    /// @dev `amt` per depositor — reborn rounds ride a carry counted against
+    ///      PREDEPOSIT_CAP, so later rounds need smaller boots.
+    function _kill(RoundController c, uint256 amt) internal {
+        _launch(c, amt);
         // CLOCK-REDESIGN (2026-09-01): death is the clock — warp past zero.
         // The hook is halted (TradingHalted both directions) but the STAGING
         // battery deliberately drives the SPLIT factory primitives
@@ -71,13 +78,13 @@ contract SpawnStaging is CBase {
         // permissionless birthRound) instead of detonate()'s composed
         // one-tx birth, so the reservation stays observable between stages.
         vm.warp(CurveHook(payable(address(c.hook()))).detonationAt() + 1);
-        // FIX (harness, 2026-09-01): hoist the roundId BEFORE the prank —
-        // `factory.markDestroyed(factory.currentRoundId())` let the
-        // currentRoundId() staticcall eat the single prank, so markDestroyed
-        // ran as the test contract and every test died NotRoundController.
-        uint256 rid = factory.currentRoundId();
-        vm.prank(address(c));
-        factory.markDestroyed(rid);
+        // rules v4: detonate IS the split-compatible death now (no composed
+        // birth — that died with v4); it sets flatTime + marks destroyed.
+        // Then the cooldown chain: freeze at cooldown end, or every
+        // reserveSpawn reverts SurvivorsNotFrozen.
+        c.detonate();
+        vm.warp(c.cooldownEnd());
+        PSPStaker(c.stakerAddress()).freezeSurvivors();
     }
 
     function _reservation() internal view returns (PSPFactory.SpawnReservation memory r) {
@@ -158,8 +165,9 @@ contract SpawnStaging is CBase {
         assertEq(r2.controller.stakerAddress(), stakerPred, "staker prediction");
 
         bytes32 registrySalt = keccak256(abi.encode(address(r2.controller), "psp-registry"));
-        address regPred = factory.controllerDeployer()
-            .predictRegistry(registrySalt, r2.controller.stakerAddress(), factory.REFERRAL_MIN_STAKE());
+        address regPred = factory.controllerDeployer().predictRegistry(
+            registrySalt, r2.controller.stakerAddress(), factory.REFERRAL_MIN_STAKE(), factory.referralRegistryOf(1)
+        );
         assertEq(factory.referralRegistryOf(2), regPred, "registry prediction");
     }
 
@@ -276,14 +284,14 @@ contract SpawnStaging is CBase {
 
         uint256 gBirth1 = _measureComposedAndCheckSplitBirth();
 
-        // round 3, fresh entropy. Round 2 never launched (no clock to strike
-        // zero), so this second rebirth uses the direct destruction
-        // primitive — the gas properties under test are birth's, not the
-        // clock's.
+        // round 3, fresh entropy. Rules v4 demands a real death (launch →
+        // clock → detonate → freeze) before reserveSpawn — the direct
+        // markDestroyed primitive no longer opens the freeze gate; a 40-mix
+        // boot fits under round 2's carry. The gas properties under test
+        // are birth's, not the clock's.
         RoundController c2 = factory.getRound(2).controller;
         vm.roll(block.number + 7);
-        vm.prank(address(c2));
-        factory.markDestroyed(2);
+        _kill(c2, 40e18);
         factory.reserveSpawn(2);
 
         uint256 gBirth2 = _measureComposedAndCheckSplitBirth();

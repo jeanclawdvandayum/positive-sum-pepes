@@ -5,6 +5,7 @@ import {Test, console2} from "forge-std/Test.sol";
 import {RealV4Base} from "./RealV4Lifecycle.t.sol";
 import {CurveHook} from "../src/CurveHook.sol";
 import {RoundController} from "../src/RoundController.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {IHooks} from "@uniswap/v4-core/src/interfaces/IHooks.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -68,18 +69,22 @@ contract TicketRulesV3Test is RealV4Base {
             vm.warp(h.detonationAt());
             vm.prank(address(this));
             ctl.detonate{gas: 2_000_000}();
+            vm.warp(ctl.cooldownEnd());
+            PSPStaker(ctl.stakerAddress()).freezeSurvivors();
             factory.reserveSpawn(factory.currentRoundId());
             for (uint256 s; s < 3; ++s) factory.birthStep{gas: 16_000_000}();
             PSPFactory.Round memory next = factory.getRound(factory.currentRoundId());
             // Public leg fills the pooled cap exactly; the remainder rides
             // the factory's cap-exempt carry so the table still spans a
             // 2,000-mix launch. Rules v3: the tester is not a round-N
-            // holder — wait out the green window, then fill the open
-            // tranche through 10-cap beneficiary wallets.
+            // survivor staker — rootless rounds are open-phase whole-way,
+            // so enter the open tranche from the birth block (a green-length
+            // skip would overshoot OPEN_DURATION) and fill it through
+            // 10-cap beneficiary wallets.
             uint256 size = gross[i + 1];
             uint256 cap = next.controller.PREDEPOSIT_CAP();
             uint256 publicLeg = size > cap ? cap : size;
-            skip(next.controller.GREEN_DURATION() + 1);
+            _enterOpenPhase(next.controller);
             mixETH.approve(address(next.controller), type(uint256).max);
             uint256 wallets = publicLeg / 10e18;
             for (uint256 w; w < wallets; ++w) {
@@ -231,10 +236,12 @@ contract TicketRulesV3Test is RealV4Base {
         vm.warp(hook.detonationAt());
         vm.prank(address(this));
         controller.detonate{gas: 2_000_000}();
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(factory.currentRoundId());
         for (uint256 s; s < 3; ++s) factory.birthStep{gas: 16_000_000}();
         PSPFactory.Round memory next = factory.getRound(factory.currentRoundId());
-        skip(next.controller.GREEN_DURATION() + 1); // tester: open phase only
+        _enterOpenPhase(next.controller); // tester: open phase only
         mixETH.approve(address(next.controller), 0.01e18);
         next.controller.predeposit(0.01e18);
         vm.prank(address(factory));

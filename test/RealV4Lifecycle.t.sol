@@ -13,6 +13,7 @@ import {PSPFactory} from "../src/PSPFactory.sol";
 import {HookDeployer} from "../src/HookDeployer.sol";
 import {ControllerDeployer} from "../src/ControllerDeployer.sol";
 import {RoundController} from "../src/RoundController.sol";
+import {PSPStaker} from "../src/PSPStaker.sol";
 import {PSPToken} from "../src/PSPToken.sol";
 import {CurveHook} from "../src/CurveHook.sol";
 import {CurveMath} from "../src/libraries/CurveMath.sol";
@@ -96,9 +97,28 @@ abstract contract RealV4Base is Test {
         mixETH.approve(address(controller), 100e18);
         controller.predepositGreen(100e18, Greenlist.proofOf(csv, bob));
         vm.stopPrank();
-
         vm.prank(address(factory));
         controller.launchPooledBuy();
+    }
+
+    /// @dev rules v4: detonate only marks the round destroyed; round n+1
+    ///      exists after the permissionless chain (cooldown end → freeze
+    ///      survivors → reserve → composed birth). `controller` must have
+    ///      been detonated by the current caller.
+    function _birthSuccessor() internal {
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
+        factory.reserveSpawn(factory.currentRoundId());
+        factory.birthRound();
+    }
+
+    /// @dev Enter round `c`'s OPEN tranche from its birth block. Rootless
+    ///      rounds (no survivor stakers, GREEN_PER_WALLET == 0) are
+    ///      open-phase whole-way for OPEN_DURATION only — a green-length
+    ///      skip overshoots into phase 2 (WrongPhase). Absolute warp, so it
+    ///      also works as a step back into the open window from phase 2.
+    function _enterOpenPhase(RoundController c) internal {
+        vm.warp(c.predepositStartTime() + (c.GREEN_PER_WALLET() == 0 ? 1 : c.GREEN_DURATION() + 1));
     }
 
 }
@@ -300,13 +320,16 @@ contract RealV4LifecycleTest is RealV4Base {
         controller.detonate{gas: 1_000_000}();
         assertEq(uint256(hook.mode()), 2);
         assertEq(factory.currentRoundId(), 1);
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) factory.birthStep{gas: 12_000_000}();
         assertEq(factory.currentRoundId(), 2);
         PSPFactory.Round memory next = factory.getRound(2);
         // round 2 opens with a GREEN window for round-1 holders; the
-        // tester never held PSP — wait out green, then deposit in open
-        skip(next.controller.GREEN_DURATION() + 1);
+        // tester never staked PSP (survivors = stakers): rootless round 2
+        // is open-phase whole-way — enter from the birth block
+        _enterOpenPhase(next.controller);
         mixETH.approve(address(next.controller), 1e18);
         next.controller.predeposit(1e18);
         vm.prank(address(factory));
@@ -388,6 +411,8 @@ contract RealV4LifecycleTest is RealV4Base {
         vm.warp(hook.detonationAt());
         controller.detonate{gas: 1_000_000}();
         mixETH.transfer(address(factory), 50_000e18);
+        vm.warp(controller.cooldownEnd());
+        PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) factory.birthStep{gas: 12_000_000}();
         RoundController next = factory.getRound(2).controller;

@@ -4,6 +4,7 @@ pragma solidity 0.8.26;
 import {CBase} from "./CBase.sol";
 import {HookDeployer} from "../../../src/HookDeployer.sol";
 import {PSPToken} from "../../../src/PSPToken.sol";
+import {PSPStaker} from "../../../src/PSPStaker.sol";
 import {PSPReferralRegistry} from "../../../src/PSPReferralRegistry.sol";
 import {CurveHook} from "../../../src/CurveHook.sol";
 import {PSPFactory} from "../../../src/PSPFactory.sol";
@@ -33,7 +34,7 @@ contract C1_HookSquatDoS is CBase {
     /// v5.1: registries are per-round — orphan deploys only need SOME
     /// registry address for the ctor arg; a throwaway is fine.
     function _dummyRegistry() internal returns (address) {
-        return address(new PSPReferralRegistry(address(2), 1000e18));
+        return address(new PSPReferralRegistry(address(2), 1000e18, address(0)));
     }
 
     /// @dev the attacker's one-shot deploy reach, reconstituted on top of
@@ -59,8 +60,12 @@ contract C1_HookSquatDoS is CBase {
     ///      controller markDestroyed → permissionless reserveSpawn →
     ///      permissionless birthRound.
     function _stageNextRound() internal {
-        vm.prank(address(controller1));
-        factory.markDestroyed(1);
+        // rules v4: detonate is the split-compatible death (no composed
+        // birth anymore) and sets flatTime; the freeze unlocks the reserve.
+        vm.warp(hook1.detonationAt() + 1);
+        controller1.detonate();
+        vm.warp(controller1.cooldownEnd());
+        PSPStaker(controller1.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1);
     }
 
@@ -186,7 +191,7 @@ contract C1_HookSquatDoS is CBase {
             assertEq(staker.code.length, 0, "staker not yet born");
             bytes32 registrySalt = keccak256(abi.encode(controller, "psp-registry"));
             registry = factory.controllerDeployer().predictRegistry(
-                registrySalt, staker, factory.REFERRAL_MIN_STAKE()
+                registrySalt, staker, factory.REFERRAL_MIN_STAKE(), factory.referralRegistryOf(1)
             );
         }
 
@@ -267,7 +272,8 @@ contract C1_HookSquatDoS is CBase {
                 factory.nextGreenRoot(),
                 factory.nextGreenCount(),
                 0,
-                PSPToken(factory.pspRoundToken(1))
+                factory.cooldownWindowSec(),
+                PSPStaker(factory.getRound(1).controller.stakerAddress())
             )
         );
     }
@@ -275,7 +281,7 @@ contract C1_HookSquatDoS is CBase {
     function _helpRegistry(address controller) internal returns (address) {
         bytes32 salt = keccak256(abi.encode(controller, "psp-registry"));
         return factory.controllerDeployer().deployRegistryAt(
-            salt, IRoundController(controller).stakerAddress(), factory.REFERRAL_MIN_STAKE()
+            salt, IRoundController(controller).stakerAddress(), factory.REFERRAL_MIN_STAKE(), factory.referralRegistryOf(1)
         );
     }
 

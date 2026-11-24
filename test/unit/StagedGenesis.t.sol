@@ -18,6 +18,7 @@ import {CurveMath} from "../../src/libraries/CurveMath.sol";
 import {StakerDeployer} from "../../src/StakerDeployer.sol";
 
 import {MockMixETH} from "../mocks/MockMixETH.sol";
+import {PSPStaker} from "../../src/PSPStaker.sol";
 import {MockPoolManager} from "../mocks/MockPoolManager.sol";
 
 /// @title StagedGenesisTest — the multi-tx genesis/rebirth path (2026-09-03)
@@ -228,8 +229,18 @@ contract StagedGenesisTest is Test {
         mixETH.depositETH{value: 40e18}();
         mixETH.transfer(address(factory), 40e18);
 
-        vm.prank(address(r1.controller));
-        factory.markDestroyed(1);
+        // rules v4: markDestroyed is only reachable through a real death —
+        // launch the round, run the clock to zero, detonate (sets flatTime),
+        // then freeze survivors to open the rebirth gate.
+        vm.warp(r1.controller.predepositStartTime() + 1);
+        mixETH.approve(address(r1.controller), 1e18);
+        r1.controller.predeposit(1e18);
+        vm.prank(address(factory));
+        r1.controller.launchPooledBuy();
+        vm.warp(r1.hook.detonationAt() + 1);
+        r1.controller.detonate();
+        vm.warp(r1.controller.cooldownEnd());
+        PSPStaker(r1.controller.stakerAddress()).freezeSurvivors();
 
         factory.reserveSpawn(1); // permissionless
         assertEq(factory.reservationPhase(), 1, "rebirth reserved");
@@ -267,8 +278,19 @@ contract StagedGenesisTest is Test {
         PSPFactory.Round memory r1 = factory.getRound(1);
         mixETH.depositETH{value: 40e18}();
         mixETH.transfer(address(factory), 40e18);
-        vm.prank(address(r1.controller));
-        factory.markDestroyed(1);
+
+        // rules v4: markDestroyed is only reachable through a real death —
+        // launch the round, run the clock to zero, detonate (sets flatTime),
+        // then freeze survivors to open the rebirth gate.
+        vm.warp(r1.controller.predepositStartTime() + 1);
+        mixETH.approve(address(r1.controller), 1e18);
+        r1.controller.predeposit(1e18);
+        vm.prank(address(factory));
+        r1.controller.launchPooledBuy();
+        vm.warp(r1.hook.detonationAt() + 1);
+        r1.controller.detonate();
+        vm.warp(r1.controller.cooldownEnd());
+        PSPStaker(r1.controller.stakerAddress()).freezeSurvivors();
 
         factory.reserveSpawn(1);
         (uint256 rid2, address hook2) = factory.birthRound();

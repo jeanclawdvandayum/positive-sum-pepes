@@ -3,6 +3,7 @@ pragma solidity 0.8.26;
 
 import {CBase} from "./CBase.sol";
 import {PSPFactory} from "../../../src/PSPFactory.sol";
+import {PSPStaker} from "../../../src/PSPStaker.sol";
 
 /// Determinism probe, staged-spawn edition (2026-08-30).
 ///
@@ -38,10 +39,13 @@ contract C4_Probe is CBase {
 
         _launchRound1();
         // CLOCK-REDESIGN: this probe pins the STAGED primitives, so it takes
-        // the split path (controller markDestroyed → permissionless
-        // reserveSpawn) rather than detonate()'s composed one-tx birth.
-        vm.prank(address(controller1));
-        factory.markDestroyed(1);
+        // the split path (real death → cooldown end → freeze → permissionless
+        // reserveSpawn → birthRound) so the reservation stays observable.
+        vm.warp(hook1.detonationAt() + 1);
+        vm.prank(rando);
+        controller1.detonate();
+        vm.warp(controller1.cooldownEnd());
+        PSPStaker(controller1.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(1); // reserves
 
         PSPFactory.SpawnReservation memory r = _reservation();

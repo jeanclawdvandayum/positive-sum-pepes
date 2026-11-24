@@ -234,10 +234,17 @@ contract PlaytestFixes2 is Test {
         (,, CurveHook hook1,,,) = factory.rounds(1);
 
         // ── the clock armed at launch strikes zero — detonate (permissionless,
-        //    one tx: flat + locks open + round 2 birthed) ──
+        //    one tx: flat + locks open + round marked destroyed) ──
         vm.warp(hook1.detonationAt() + 1);
         vm.prank(bob);
-        controller.detonate(); // → Flat + round 2 born in-tx
+        controller.detonate(); // → Flat + round 1 marked destroyed
+
+        // rules v4: the successor is born by the permissionless chain —
+        // cooldown end → freeze survivors → reserve → composed birth
+        vm.warp(controller.cooldownEnd());
+        stakerV.freezeSurvivors();
+        factory.reserveSpawn(1);
+        factory.birthRound();
 
         // flat: buys dead, sells open (exit at average backing)
         vm.expectRevert(CurveHook.BuyingDisabled.selector);
@@ -272,10 +279,10 @@ contract PlaytestFixes2 is Test {
         (,,,,,,, bool destroyed1,,,) = factory.roundInfo(1);
         assertTrue(destroyed1);
 
-        // rules v3: round 2 opens with a GREEN window for round-1 holders —
-        // bob never held PSP, so he waits it out and predeposits in the
-        // open phase (per-wallet cap fresh)
-        skip(c2.GREEN_DURATION() + 1);
+        // rules v3: round 2 opens with a GREEN window for round-1 survivor
+        // stakers — nobody staked, so round 2 is rootless (open-phase
+        // whole-way); bob predeposits in the open phase (per-wallet cap fresh)
+        skip(c2.GREEN_PER_WALLET() == 0 ? 1 : c2.GREEN_DURATION() + 1);
         vm.startPrank(bob);
         mixETH.approve(address(c2), type(uint256).max);
         c2.predeposit(10e18);

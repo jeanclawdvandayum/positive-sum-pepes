@@ -604,15 +604,29 @@ contract ClockDetonationBoom is CBase {
                 (uint256 potDistributed, address nextRound) = abi.decode(logs[i].data, (uint256, address));
                 assertEq(by, rando, "Detonated.by");
                 assertEq(potDistributed, pot, "Detonated.potDistributed");
-                assertTrue(nextRound != address(0), "Detonated.nextRound announced");
-                assertEq(nextRound, address(factory.getRound(2).hook), "nextRound == born hook");
+                // rules v4 (survivor greenlist): detonation never births —
+                // nextRound is always zero; rebirth runs after the cooldown
+                // via freezeSurvivors → reserveSpawn → birthStep.
+                assertEq(nextRound, address(0), "Detonated.nextRound always zero (v4)");
             }
         }
         assertTrue(found, "Detonated emitted");
     }
 
-    /// @dev round 2 was born inside the detonation tx, predeposit open.
+    /// @dev rules v4: complete the permissionless rebirth chain, then round 2
+    ///      exists, predeposit open.
+    function _rebirthChain() internal {
+        vm.warp(controller1.cooldownEnd());
+        PSPStaker(controller1.stakerAddress()).freezeSurvivors();
+        factory.reserveSpawn(1);
+        factory.birthStep();
+        factory.birthStep();
+        factory.birthStep();
+    }
+
+    /// @dev round 2 is born via the v4 chain, predeposit open.
     function _assertSuccessorBorn() internal {
+        _rebirthChain();
         PSPFactory.Round memory r2 = factory.getRound(2);
         assertTrue(address(r2.controller) != address(0), "round 2 controller born");
         assertTrue(CurveHook(address(r2.hook)).mode() == CurveHook.Mode.Predeposit, "round 2 in Predeposit");
@@ -628,6 +642,7 @@ contract ClockDetonationBoom is CBase {
         vm.warp(hook1.detonationAt() + 1);
         vm.prank(rando);
         controller1.detonate();
+        _rebirthChain();
 
         uint256 R = hook1.reserveMixETH();
         uint256 S = hook1.totalSupplyPSP();
@@ -815,6 +830,8 @@ contract DetWindowTunable is CBase {
         assertEq(uint8(first.hook.mode()), uint8(CurveHook.Mode.Flat));
         assertTrue(f.getRound(1).destroyed);
         skip(12 hours);
+        vm.warp(first.controller.cooldownEnd());
+        PSPStaker(first.controller.stakerAddress()).freezeSurvivors();
         f.reserveSpawn(1);
         f.birthStep();
         f.birthStep();

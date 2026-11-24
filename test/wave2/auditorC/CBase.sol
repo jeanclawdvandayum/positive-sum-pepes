@@ -153,6 +153,15 @@ contract CBase is Test {
         vm.warp(hook1.detonationAt() + 1);
         vm.prank(rando);
         controller1.detonate();
+        // rules v4: detonation no longer births — complete the permissionless
+        // chain so "round 2 EXISTS when this returns" stays true: cooldown
+        // end → freeze survivors → reserve → 3× birthStep.
+        vm.warp(controller1.cooldownEnd());
+        PSPStaker(controller1.stakerAddress()).freezeSurvivors();
+        factory.reserveSpawn(1);
+        factory.birthStep();
+        factory.birthStep();
+        factory.birthStep();
     }
 
     /// @dev Reconstruct the factory's gameCurve from PUBLIC state only:
