@@ -38,8 +38,9 @@ export const controllerAbi = parseAbi([
   'function PREDEPOSIT_ART_VERSION() view returns (uint256)',
   'function predeposit(uint256 mixETHAmount)',
   'function predepositWithPepe(uint256 mixETHAmount, uint256 pepeId)',
-  // greenlist-IBCO (rules v3): green-phase entry points + phase facts.
-  // Membership = prev-round frozen PSP holder OR csv merkle proof.
+  // greenlist-IBCO (rules v3/v4): green-phase entry points + phase facts.
+  // Membership = prev-round frozen survivor (PSPStaker.survivor, rules v4;
+  // round 1 only: csv merkle proof).
   'function predepositGreen(uint256 mixETHAmount, bytes32[] proof)',
   'function predepositGreenWithPepe(uint256 mixETHAmount, uint256 pepeId, bytes32[] proof)',
   'function phase() view returns (uint8)',
@@ -48,7 +49,7 @@ export const controllerAbi = parseAbi([
   'function GREEN_PER_WALLET() view returns (uint256)',
   'function OPEN_PER_WALLET() view returns (uint256)',
   'function GREEN_ROOT() view returns (bytes32)',
-  'function PREV_TOKEN() view returns (address)',
+  'function PREV_STAKER() view returns (address)',
   'function predepositPepe(address user) view returns (uint256)',
   'function launchPooledBuy()',
   'function PREDEPOSIT_RULES_VERSION() view returns (uint256)',
@@ -73,15 +74,10 @@ export const legacyControllerAbi = parseAbi([
   'function PREDEPOSIT_RULES_VERSION() view returns (uint256)',
 ])
 
-/// PSPToken — greenlist facts (rules v3): the frozen holder map is the next
-/// round's trustless greenlist; holderCount feeds greenPerWallet = 500/N.
-export const pspTokenAbi = parseAbi([
-  'function holder(address) view returns (bool)',
-  'function holderCount() view returns (uint256)',
-])
-
 /// PSPStaker — ERC-721 staking positions + pepe art (2026-08-22).
 export const stakerAbi = parseAbi([
+  // rules v4: the frozen survivor map is the next round's greenlist.
+  'function survivor(address) view returns (bool)',
   'function NFT_INTERFACE_VERSION() view returns (uint256)',
   'function supportsInterface(bytes4 interfaceId) pure returns (bool)',
   'function positions(uint256) view returns (uint256 amount, uint256 startEpoch, uint256 requestEpoch, uint256 creditCheckpoint, uint256 feesPaid)',

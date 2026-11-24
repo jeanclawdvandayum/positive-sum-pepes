@@ -22,6 +22,10 @@ export interface ControllerFacts {
 const NO_FACTS: ControllerFacts = { rules: undefined, greenSec: undefined, openSec: undefined, legacySec: undefined }
 const factsCache = new Map<string, Promise<ControllerFacts>>()
 
+/// rules v3 = greenlist-IBCO; v4 (survivor greenlist) answers in the same
+/// shapes. Older / pre-rules controllers fall through to the legacy ABI.
+const ibcoRules = (version: bigint | undefined): boolean => version !== undefined && version >= 3n
+
 async function fetchFacts(controller: Address): Promise<ControllerFacts> {
   let rules: bigint | undefined
   try {
@@ -29,7 +33,7 @@ async function fetchFacts(controller: Address): Promise<ControllerFacts> {
   } catch {
     rules = undefined // pre-rules controller — try the legacy window below
   }
-  if (rules === 3n) {
+  if (ibcoRules(rules)) {
     try {
       const [greenSec, openSec] = await Promise.all([
         rpcCall(controller, controllerAbi, 'GREEN_DURATION') as Promise<bigint>,
@@ -59,7 +63,7 @@ export function controllerFacts(controller: Address): Promise<ControllerFacts> {
 /// One predepositState read, decoded with the ABI its era answers in.
 export async function readPredepositState(controller: Address, version?: bigint): Promise<PredepositStateView | undefined> {
   const decode = async (abi: readonly unknown[]) => normalizePredepositState(await rpcCall(controller, abi, 'predepositState'))
-  if (version === 3n) return decode(controllerAbi).catch(() => undefined)
+  if (ibcoRules(version)) return decode(controllerAbi).catch(() => undefined)
   if (version !== undefined) return decode(legacyControllerAbi).catch(() => undefined)
   for (const abi of [controllerAbi, legacyControllerAbi]) {
     const state = await decode(abi).catch(() => undefined)
@@ -76,7 +80,7 @@ export async function readPredepositLane(controller: Address): Promise<{ facts: 
 }
 
 /** Read one wallet's predeposit entry from any controller era. The ABI is
- *  selected by the controller's PREDEPOSIT_RULES_VERSION (v3 grew the
+ *  selected by the controller's PREDEPOSIT_RULES_VERSION (v3+ grew the
  *  greenAmount field; older rounds return the 2-tuple) and the result is
  *  normalized through predepositResult — never decoded by hand.
  *  Version per controller is cached for the session. */
@@ -91,6 +95,6 @@ export async function readPredeposit(
     version = await rpcCall(controller, legacyControllerAbi, 'PREDEPOSIT_RULES_VERSION') as bigint
     versionCache.set(controller.toLowerCase(), version)
   }
-  const abi = version === 3n ? controllerAbi : legacyControllerAbi
+  const abi = ibcoRules(version) ? controllerAbi : legacyControllerAbi
   return predepositResult(await rpcCall(controller, abi, 'predeposits', [who]))
 }

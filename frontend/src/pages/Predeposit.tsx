@@ -9,7 +9,7 @@ import { useConfirmedWrite } from '../lib/useConfirmedWrite'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAccount } from 'wagmi'
-import { controllerAbi, erc20Abi, legacyControllerAbi, pspTokenAbi, stakerAbi } from '../lib/abi'
+import { controllerAbi, erc20Abi, legacyControllerAbi, stakerAbi } from '../lib/abi'
 import { rpcCall } from '../lib/rpc'
 import { useRpcReads } from '../lib/useRpcReads'
 import { ADDRESSES, CHAIN_ID, FAUCET_ENABLED, NATIVE_ETH_FAUCET_URL, TESTNET_ETH_FAUCET } from '../lib/config'
@@ -124,24 +124,25 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   /// one app-wide heartbeat instead of a per-page setInterval)
   const nowSec = useNow()
 
-  /// ── greenlist-IBCO (rules v3) ─────────────────────────────────────────
+  /// ── greenlist-IBCO (rules v3/v4) ────────────────────────────────────────
   /// Phase ends + live phase, then membership: the previous round's frozen
-  /// PSP holder map first (rootless auto-greenlist), else the csv merkle
-  /// tree — bundled per factory at build time, with a manual upload fallback.
+  /// survivor map first (stakers at the freeze — rootless auto-greenlist,
+  /// rules v4; round 1 only: csv merkle tree — bundled per factory at build
+  /// time, with a manual upload fallback).
   const ZERO = '0x0000000000000000000000000000000000000000' as const
   const { greenEnd, openEnd } = ibcoEnds(pd?.startTime, facts?.greenSec, facts?.openSec, facts?.legacySec, pd?.greenPerWallet)
   const phaseNow = rules3 ? ibcoPhaseAt(nowSec, greenEnd, openEnd) : undefined
-  const [prevTokenRaw, greenRootRaw] = useRpcReads([
-    { to: round.controller, abi: controllerAbi, functionName: 'PREV_TOKEN' },
+  const [prevStakerRaw, greenRootRaw] = useRpcReads([
+    { to: round.controller, abi: controllerAbi, functionName: 'PREV_STAKER' },
     { to: round.controller, abi: controllerAbi, functionName: 'GREEN_ROOT' },
   ], rules3 && !!round.controller, 30000)
-  const prevToken = prevTokenRaw as `0x${string}` | undefined
+  const prevStaker = prevStakerRaw as `0x${string}` | undefined
   const greenRoot = greenRootRaw as `0x${string}` | undefined
-  const hasPrevToken = !!prevToken && !/^0x0+$/.test(prevToken)
-  const [holderRaw] = useRpcReads([
-    { to: hasPrevToken ? prevToken : undefined, abi: pspTokenAbi, functionName: 'holder', args: [address ?? ZERO] },
-  ], rules3 && hasPrevToken && !!address, 15000)
-  const prevHolder = holderRaw as boolean | undefined
+  const hasPrevStaker = !!prevStaker && !/^0x0+$/.test(prevStaker)
+  const [survivorRaw] = useRpcReads([
+    { to: hasPrevStaker ? prevStaker : undefined, abi: stakerAbi, functionName: 'survivor', args: [address ?? ZERO] },
+  ], rules3 && hasPrevStaker && !!address, 15000)
+  const prevSurvivor = survivorRaw as boolean | undefined
   const [uploadedTree, setUploadedTree] = useState<GreenlistTree | undefined>(undefined)
   const [uploadError, setUploadError] = useState<string | null>(null)
   useEffect(() => { setUploadedTree(undefined); setUploadError(null) }, [round.controller])
@@ -149,13 +150,13 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   const activeTree = treeMatchesRoot(uploadedTree, greenRoot) ? uploadedTree
     : treeMatchesRoot(bundledTree, greenRoot) ? bundledTree : undefined
   const proof = address && activeTree ? activeTree.proofs[address.toLowerCase()] : undefined
-  const isMember = prevHolder === true || proof !== undefined
+  const isMember = prevSurvivor === true || proof !== undefined
   const hasCsvRoot = !!greenRoot && !/^0x0+$/.test(greenRoot)
   /// green-phase gates: proven member, proven outsider, or unknown (needs
   /// the tree file / the holder read to land).
   const greenGate = phaseNow === 0
     ? isMember ? 'member' as const
-      : prevHolder === false || activeTree !== undefined ? 'closed' as const
+      : prevSurvivor === false || activeTree !== undefined ? 'closed' as const
       : 'unknown' as const
     : undefined
 
@@ -502,7 +503,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
 
             {greenGate === 'member' && (
               <p className="mt-2 text-xs font-bold text-emerald-600">
-                {prevHolder === true ? 'you held PSP last round — the green door is open.' : 'you are on this round’s greenlist.'}
+                {prevSurvivor === true ? 'you survived last round — the green door is open.' : 'you are on this round’s greenlist.'}
               </p>
             )}
 
