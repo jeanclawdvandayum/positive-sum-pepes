@@ -167,6 +167,7 @@ contract PSPStaker is ReentrancyGuard {
     event SurvivorsFrozen(uint256 snapshotCount);
 
     error CooldownLive(); // freezeSurvivors before flatTime + cooldownDuration
+    error SurvivorsNotFrozen(); // sweep before the survivor snapshot (defense in depth: the factory gates birth on it)
 
     // ─────────────── Auto-roll into the successor IBCO (rules v4, opt-out — scoopy 2026-11-24) ───────────────
 
@@ -437,13 +438,19 @@ contract PSPStaker is ReentrancyGuard {
         delete _tokenApproval[tokenId];
 
         uint256 principal = positions[tokenId].amount;
-        bool fromSole = _stakedByOwner[from] == principal;
-        bool toEmpty = _stakedByOwner[to] == 0;
-        _stakedByOwner[from] -= principal;
-        _stakedByOwner[to] += principal;
-        if (principal != 0) {
-            if (fromSole) _setSurvivor(from, false);
-            if (toEmpty) _setSurvivor(to, true);
+        // Past the launch sweep the per-wallet stake book is the rolled-claim
+        // ledger (wallet-keyed, paid once per wallet): a husk transfer must
+        // not move it, or the buyer could claim capital the seller already
+        // took. Until then the NFT is the live position and carries its roll.
+        if (!rolledSwept) {
+            bool fromSole = _stakedByOwner[from] == principal;
+            bool toEmpty = _stakedByOwner[to] == 0;
+            _stakedByOwner[from] -= principal;
+            _stakedByOwner[to] += principal;
+            if (principal != 0) {
+                if (fromSole) _setSurvivor(from, false);
+                if (toEmpty) _setSurvivor(to, true);
+            }
         }
 
         // swap-and-pop from sender's list, append to recipient's
@@ -626,10 +633,16 @@ contract PSPStaker is ReentrancyGuard {
                 return 0;
             }
         } else {
-            ICurveHook(controller.hookAddress()).sendFees(to, paid);
+            _sendFees(controller.hookAddress(), to, paid);
         }
         positions[pepeId].feesPaid += paid;
         totalFeesPaid += paid;
+    }
+
+    /// @dev Strict fee payout through the hook (no deferral): the exit and
+    ///      roll paths must surface a hook failure, never bank the fees.
+    function _sendFees(address hook, address to, uint256 amount) private {
+        ICurveHook(hook).sendFees(to, amount);
     }
 
     // ─────────────── Staking ───────────────
@@ -689,12 +702,10 @@ contract PSPStaker is ReentrancyGuard {
     }
 
     /// @notice Designate the successor that sweeps this round's locked PSP
-    ///         into its launch (factory directly at the successor's birth,
-    ///         once; the controller or the factory may call).
+    ///         into its launch (the factory only, once, at the successor's
+    ///         birth — which it gates on the survivor freeze).
     function setRollSuccessor(address successor) external {
-        if (msg.sender != address(controller) && msg.sender != IRoundController(controller).factory()) {
-            revert NotController();
-        }
+        if (msg.sender != IRoundController(controller).factory()) revert NotController();
         if (successor == address(0)) revert ZeroAddress();
         if (rollSuccessor != address(0)) revert AlreadyDesignated();
         rollSuccessor = successor;
@@ -726,12 +737,12 @@ contract PSPStaker is ReentrancyGuard {
         accruedFees[0] -= shareFees;
         feeRemainder[0] -= shareRemainder;
 
-        ICurveHook hook = ICurveHook(controller.hookAddress());
-        psp.forceApprove(address(hook), share);
-        uint256 mixOut = hook.redeemBacking(share);
+        address hook = controller.hookAddress();
+        psp.forceApprove(hook, share);
+        uint256 mixOut = ICurveHook(hook).redeemBacking(share);
         if (shareFees != 0) {
             totalFeesPaid += shareFees;
-            hook.sendFees(user, shareFees);
+            _sendFees(hook, user, shareFees);
         }
         if (mixOut != 0) {
             IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(user, mixOut);
@@ -749,9 +760,10 @@ contract PSPStaker is ReentrancyGuard {
     ///         positions keep their own fees claimable on the husk forever.
     function sweepRolledMix() external nonReentrant returns (uint256 amount) {
         if (msg.sender != rollSuccessor) revert NotRollSuccessor();
+        if (!survivorsFrozen) revert SurvivorsNotFrozen();
         if (rolledSwept) revert RollWindowClosed();
         rolledSwept = true;
-        ICurveHook hook = ICurveHook(controller.hookAddress());
+        address hook = controller.hookAddress();
         _accrue(0);
         uint256 fees = accruedFees[0] + pendingFeesMixETH;
         accruedFees[0] = 0;
@@ -761,13 +773,13 @@ contract PSPStaker is ReentrancyGuard {
         uint256 mixOut;
         if (pspTotal != 0) {
             rollPSP = pspTotal;
-            psp.forceApprove(address(hook), pspTotal);
-            mixOut = hook.redeemBacking(pspTotal);
+            psp.forceApprove(hook, pspTotal);
+            mixOut = ICurveHook(hook).redeemBacking(pspTotal);
             rollMix = mixOut;
         }
         if (fees != 0) {
             totalFeesPaid += fees;
-            hook.sendFees(msg.sender, fees);
+            _sendFees(hook, msg.sender, fees);
         }
         amount = mixOut + fees;
         if (mixOut != 0) {
@@ -779,8 +791,10 @@ contract PSPStaker is ReentrancyGuard {
     /// @notice What `user`'s idle capital in this round is worth in the
     ///         successor's green tranche, in mixETH: (staked PSP + unclaimed
     ///         parked share) × rollMix / rollPSP once swept; before that the
-    ///         same share of the live flat-curve projection. Staked PSP moves
-    ///         with the NFT, so the entitlement follows a transfer.
+    ///         same share of the live flat-curve projection. Until the sweep
+    ///         staked PSP moves with the NFT, so the entitlement follows a
+    ///         transfer; after it the ledger is fixed to the wallet (husk
+    ///         transfers move nothing).
     function rolledEntitlement(address user) external view returns (uint256) {
         uint256 share = _stakedByOwner[user] + IRoundController(controller).parkedShareOf(user);
         if (share == 0) return 0;

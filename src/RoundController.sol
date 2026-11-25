@@ -148,12 +148,12 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///      seeds the curve; predepositors claim their pro-rata of the PSP
     ///      that 90% bought.
     uint256 public constant GENESIS_POT_FEE_BPS = 1000; // 10%
-    /// @dev Per-wallet predeposit cap, WHOLE mixETH from the 3rd packed
-    ///      timing slot (scoopy 2026-08-29: "10 mixETH per wallet — can be
-    ///      sybilled but at least that adds some friction"). 0 = uncapped
-    ///      (mainnet default). Applies to the PUBLIC path only (predeposit /
-    ///      predepositFor, guarding the BENEFICIARY); the factory carry
-    ///      (seedCarry) is exempt — it IS the bootstrap.
+    /// @dev LEGACY getter: packed timing slot [3], whole mixETH. Not enforced
+    ///      under rules v3/v4 — the public open-phase cap is OPEN_PER_WALLET
+    ///      (scoopy 2026-08-29: \"10 mixETH per wallet — can be sybilled but
+    ///      at least that adds some friction\"); the factory carry (seedCarry)
+    ///      is exempt — it IS the bootstrap. The factory passes 0 here for
+    ///      every round, so old UIs reading it see no cap.
     uint256 public immutable PREDEPOSIT_CAP_PER_WALLET; // 0 = off
     uint256 public predepositStartTime;
 
@@ -208,13 +208,16 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     // lock, and births the successor. No quorum, no votes, no window.
 
     // ─────────────── Constructor ───────────────
-    /// @dev `_config.timings == 0` → defaults (3d/28d, uncapped).
+    /// @dev `_config.timings == 0` → production defaults: 1-day green, 1-day
+    ///      open, 28-day vest, legacy wallet-cap getter 0.
     ///      Non-zero: four TIMINGS_WIDTH-bit slots decode verbatim
-    ///      (CurveMath.packTimings / packTimingsCapped) and both timing
-    ///      fields must be non-zero — a zero slot reverts
-    ///      TimingsIncomplete (2026-08-19 lesson: the pre-guard 5x64 layout
-    ///      let a slot truncate to zero silently). The wallet-cap slot is
-    ///      exempt: 0 = uncapped is a legal (mainnet) value.
+    ///      (CurveMath.packTimings / packTimingsCapped): [0] green window,
+    ///      [1] vest, [2] detonation window (hook-owned), [3] legacy wallet
+    ///      cap. The three timing slots the controller reads must be non-zero —
+    ///      a zero slot reverts TimingsIncomplete (2026-08-19 lesson: the
+    ///      pre-guard 5x64 layout let a slot truncate to zero silently). The
+    ///      wallet-cap slot is exempt (0 is legal); the enforced open-phase
+    ///      cap is `_openPerWalletWad` (0 → 10 mixETH), not that slot.
     constructor(
         PSPToken _pspToken,
         IERC20 _mixETH,
@@ -230,7 +233,7 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         uint64 _cooldownSec,
         PSPStaker _prevStaker
     ) Ownable(_factory) {
-        // Packed profile decode — `_config.timings == 0` → mainnet defaults.
+        // Packed profile decode — `_config.timings == 0` → production defaults.
         // Branch form (not per-field fallbacks) keeps the creation code —
         // embedded inside ControllerDeployer — under EIP-170's 24.5kB cap.
         uint256 t = _config.timings;
@@ -238,21 +241,19 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             GREEN_DURATION = 1 days;
             OPEN_DURATION = 1 days;
             VEST_DURATION = 28 days;
-            PREDEPOSIT_CAP_PER_WALLET = 0; // uncapped (mainnet)
+            PREDEPOSIT_CAP_PER_WALLET = 0; // legacy getter; OPEN_PER_WALLET governs
         } else {
             // Widths DERIVED in CurveMath (TIMINGS_COUNT=4, TIMINGS_WIDTH=64):
-            // [0] predeposit, [1] vest, [2] detonation window (hook-owned),
-            // [3] wallet cap (whole mixETH). The layout guard + roundtrip
-            // test pin the packing (LESSONS 2026-08-24 / 2026-08-18).
+            // [0] green window, [1] vest, [2] detonation window (hook-owned),
+            // [3] legacy wallet cap (whole mixETH). The layout guard +
+            // roundtrip test pin the packing (LESSONS 2026-08-24 / 2026-08-18).
             GREEN_DURATION = t & CurveMath.TIMINGS_MASK; // slot [0] = green
             OPEN_DURATION = _openSec == 0 ? 1 days : _openSec;
             VEST_DURATION = (t >> CurveMath.TIMINGS_WIDTH) & CurveMath.TIMINGS_MASK;
-            // 4th slot (2026-09-03): per-wallet predeposit cap, whole mixETH
-            // (the det window moved to slot [2], consumed by CurveHook)
             PREDEPOSIT_CAP_PER_WALLET =
                 ((t >> (3 * CurveMath.TIMINGS_WIDTH)) & CurveMath.TIMINGS_MASK) * 1e18;
             // 2026-08-19 tripwire: a truncated slot deployed silently once —
-            // never again. (Wallet cap exempt: zero = uncapped is legal.)
+            // never again. (Wallet cap exempt: zero is legal.)
             // 2026-09-13 (audit L-M1): vest < 6 also reverts — epochSize()
             // = VEST_DURATION / 6 truncates to 0 below six seconds and every
             // epoch path panics 0x11 (division by zero), first inside

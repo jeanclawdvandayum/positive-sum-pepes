@@ -400,7 +400,11 @@ contract PSPFactory is Ownable2Step {
         nextGreenCount = count;
     }
 
-    /// @notice Set the open-phase window length (seconds, min 60).
+    /// @notice Set the open-phase window length (seconds, min 60) for FUTURE
+    ///         rounds. A controller reads it whenever the factory's packed
+    ///         roundTimings is non-zero (every deploy script path); a factory
+    ///         built with roundTimings == 0 keeps the controller's 1-day
+    ///         default and ignores this knob.
     function setOpenWindow(uint64 sec) external onlyOwner {
         if (sec < 60) revert WindowTooShort();
         openWindowSec = sec;
@@ -698,12 +702,10 @@ contract PSPFactory is Ownable2Step {
     }
 
     /// @notice One-tx rebirth (permissionless): reserve + birth composed.
-    /// @dev Kept for callers that want atomic death→playable-successor
-    ///      semantics in a single tx and accept the ~2% mining-exhaustion
-    ///      bounce (clean revert, retry with fresh entropy). The default
-    ///      rebirth flow under the clock redesign: the dying round's
-    ///      detonate() (RoundController) calls this; reserveSpawn +
-    ///      birthRound remain the split stages.
+    /// @dev Kept for callers that want reserve + birth in a single tx and
+    ///      accept the ~2% mining-exhaustion bounce (clean revert, retry with
+    ///      fresh entropy). Still gated on the frozen survivor map, so it only
+    ///      works after the cooldown; detonate() no longer calls it (rules v4).
     function spawnNextRound(uint256 fromRoundId) external returns (uint256 newRoundId, address hookAddr) {
         Round storage from = rounds[fromRoundId];
         if (address(from.token) == address(0)) revert RoundNotFound();

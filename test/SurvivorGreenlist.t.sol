@@ -750,8 +750,8 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
 
     /// @dev After the successor launches the roll train has left: withdraw,
     ///      withdrawFor and exitParkedShare all close; NFT husks keep their
-    ///      fees claimable, their entitlement moves with a transfer, and swept
-    ///      wallets claim on the successor.
+    ///      fees claimable, their entitlement stays with the wallet that held
+    ///      the stake at the sweep, and swept wallets claim on the successor.
     function test_RollTrainLeft_PostSweep() public {
         PSPFactory.Round memory r1 = _genesis();
         RoundController c1 = r1.controller;
@@ -799,13 +799,15 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         vm.expectRevert(PSPStaker.RollWindowClosed.selector);
         staker1.sweepRolledMix();
 
-        // the entitlement follows the NFT
+        // the entitlement stays with the wallet that held the stake at the
+        // sweep: a post-sweep husk transfer carries fees only (A-F1 fix —
+        // otherwise a seller who claimed could hand the same capital to a buyer)
         uint256 carolEnt = staker1.rolledEntitlement(carol);
         assertGt(carolEnt, 0);
         vm.prank(carol);
         staker1.transferFrom(carol, rando, carolId);
-        assertEq(staker1.rolledEntitlement(rando), carolEnt);
-        assertEq(staker1.rolledEntitlement(carol), 0);
+        assertEq(staker1.rolledEntitlement(rando), 0, "husk buyer inherits no rolled claim");
+        assertEq(staker1.rolledEntitlement(carol), carolEnt, "the credit stays with the staker");
 
         // husks keep their fees
         uint256 aliceMix = mixETH.balanceOf(alice);
@@ -813,13 +815,16 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         staker1.claimFees(aliceId);
         assertGt(mixETH.balanceOf(alice), aliceMix, "NFT fees still claimable after the sweep");
 
-        // swept wallets claim on the successor — the NFT's new owner included
+        // swept wallets claim on the successor; the husk buyer does not
         vm.prank(alice);
         c2.claimPredepositPSP();
         assertGt(c2.staker().stakedTotalOf(alice), 0);
         vm.prank(rando);
+        vm.expectRevert(RoundController.ZeroAmount.selector);
         c2.claimPredepositPSP();
-        assertGt(c2.staker().stakedTotalOf(rando), 0, "the entitlement followed the NFT");
+        vm.prank(carol);
+        c2.claimPredepositPSP();
+        assertGt(c2.staker().stakedTotalOf(carol), 0, "the staker keeps the rolled claim");
     }
 
     /// @dev Round 1 (no previous staker) reports zero roll and its launch
