@@ -39,8 +39,14 @@ export function normalizePredepositState(raw: unknown): PredepositStateView | un
     openPerWallet: word(raw[10]),
   }
 }
-/** Capability checks preserve the limits of each deployed round. */
-export const predepositMinimum = (version: unknown) => version === 1n || version === 2n || version === 3n ? 1n : MIN_BUY_INPUT
+/** Capability checks preserve the limits of each deployed round. Rules v3 and
+ *  v4 both accept any positive predeposit; an unreadable or newer version keeps
+ *  the active-buy minimum as the conservative floor. */
+export const predepositMinimum = (version: unknown) => version === 1n || version === 2n || version === 3n || version === 4n ? 1n : MIN_BUY_INPUT
+/** The `predeposits` getter returns the 3-tuple (with greenAmount) from rules
+ *  v3 on (v4 = survivor greenlist answers in the same shape); older rounds and
+ *  unreadable versions use the 2-tuple legacy ABI. */
+export const predepositEntryIbco = (version: unknown): boolean => typeof version === 'bigint' && version >= 3n
 export const predepositUncapped = (version: unknown, cap: bigint) => version === 2n && cap === 0n
 export const capHeadroom = (total: bigint, cap: bigint) => total < cap ? cap - total : 0n
 export function predepositLimit(balance: bigint, total: bigint, cap: bigint, walletCap: bigint, deposited: bigint, version?: unknown) {

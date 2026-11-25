@@ -2,7 +2,7 @@ import AmountSlider from '../components/AmountSlider'
 import { AltClock } from '../alt/AltCommon'
 import AltIbcoView from '../alt/ibco-view'
 import { usePepeDnaVersion } from '../lib/usePepeDnaVersion'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit } from '../lib/predeposit'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco } from '../lib/predeposit'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
 import { predepositResult, type PredepositEntry } from '../lib/chainResults'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
@@ -73,7 +73,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     setDepositors(undefined)
     if (!round.controller) return
     let dead = false
-    const entryAbi = predepositVersion === 3n ? controllerAbi : legacyControllerAbi
+    const entryAbi = predepositEntryIbco(predepositVersion) ? controllerAbi : legacyControllerAbi
     async function tick() {
       try {
         const [cnt, dep] = await Promise.all([

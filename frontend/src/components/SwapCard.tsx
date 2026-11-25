@@ -5,7 +5,7 @@ import { usePurchaseReferral, useReferral } from './ReferralCard'
 import { purchaseReferral } from '../lib/referrals'
 import { purchaseUnits, TIME_PER_UNIT, minimumOutput, minimumBuyInput, assertTicketGuard } from '../lib/gameRules'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder } from '../lib/predeposit'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, predepositEntryIbco, greenPhaseLimit, openPhaseLimit } from '../lib/predeposit'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAccount } from 'wagmi'
@@ -77,17 +77,34 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   const halted = clockZero && round.mode === 1
   const pdReads = useRpcReads([
     { to: round.controller, abi: controllerAbi, functionName: 'PREDEPOSIT_CAP_PER_WALLET' },
-    { to: round.controller, abi: pdVersion === 3n ? controllerAbi : legacyControllerAbi, functionName: 'predeposits', args: [address ?? ZERO] },
+    { to: round.controller, abi: predepositEntryIbco(pdVersion) ? controllerAbi : legacyControllerAbi, functionName: 'predeposits', args: [address ?? ZERO] },
   ], predepositPhase && !!round.controller && !!address, 4000, step === 'done' ? 1 : 0)
-  const pdState = usePredepositState(round.controller, 4000, step === 'done' ? 1 : 0).state
+  const pdHook = usePredepositState(round.controller, 4000, step === 'done' ? 1 : 0)
+  const pdState = pdHook.state
+  const pdEntry = pdReads[1] as [bigint, ...unknown[]] | undefined
+  const pdDeposit = pdEntry?.[0]
+  /// rules v3/v4: the entry is a 3-tuple whose green slice is priced against
+  /// the green tranche only — green money never eats open headroom (mirrors
+  /// the Predeposit page's MAX). Legacy rounds keep the packed wallet-cap slot;
+  /// an ibco round whose live phase is still unknown leaves the limit unset
+  /// (exposure-increasing actions stay disabled until the facts load).
+  const pdIbco = predepositEntryIbco(pdVersion)
+  const pdGreen = pdIbco ? ((pdEntry?.[2] as bigint | undefined) ?? 0n) : 0n
   const pdWalletCap = pdReads[0] as bigint | undefined
-  const pdDeposit = (pdReads[1] as [bigint, ...unknown[]] | undefined)?.[0]
   const pdTotal = pdState?.total ?? round.totalPredeposit
   const pdCap = pdState?.cap ?? round.predepositCap
   const pdUncapped = pdCap !== undefined && predepositUncapped(pdVersion, pdCap)
   const pdRemaining = !pdUncapped && pdTotal !== undefined && pdCap !== undefined ? capHeadroom(pdTotal, pdCap) : undefined
-  const pdMax = mixBal !== undefined && pdState && pdWalletCap !== undefined && pdDeposit !== undefined
-    ? predepositLimit(mixBal, pdState.total, pdState.cap, pdWalletCap, pdDeposit, pdVersion) : undefined
+  const pdMax = mixBal !== undefined && pdState && pdDeposit !== undefined
+    ? pdIbco
+      ? pdState.phase === 0 && pdState.greenPerWallet !== undefined
+        ? greenPhaseLimit(mixBal, pdState.total, pdState.cap, pdState.greenPerWallet, pdGreen)
+        : pdState.phase === 1 && pdState.openPerWallet !== undefined
+          ? openPhaseLimit(mixBal, pdState.total, pdState.cap, pdState.openPerWallet, pdDeposit, pdGreen)
+          : pdState.phase === 2 ? 0n : undefined
+      : pdWalletCap !== undefined
+        ? predepositLimit(mixBal, pdState.total, pdState.cap, pdWalletCap, pdDeposit, pdVersion) : undefined
+    : undefined
   const pdAllowed = side === 'buy' && !!pdState && !pdState.closed
     && predepositAmountAllowed(amountWad, pdMinimum, pdMax)
 

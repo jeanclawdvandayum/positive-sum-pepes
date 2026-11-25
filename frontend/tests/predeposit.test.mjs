@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseAmountToWad, wadToExact } from '../src/lib/format.ts'
 import { MIN_BUY_INPUT } from '../src/lib/gameRules.ts'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, greenPhaseLimit, openPhaseLimit } from '../src/lib/predeposit.ts'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco } from "../src/lib/predeposit.ts"
 const cap = 500n * 10n ** 18n
 
 test('499.9999999 stays visibly below 500 and MAX preserves its exact dust remainder', () => {
@@ -36,12 +36,19 @@ test('legacy and unreadable deployments retain their actual old minimum', () => 
   assert.equal(predepositMinimum(1n), 1n)
   assert.equal(predepositMinimum(2n), 1n)
   assert.equal(predepositMinimum(3n), 1n) // v3 predeposits stay any-positive
-  for (const version of [undefined, null, 0n, 4n, '1', 1]) {
+  assert.equal(predepositMinimum(4n), 1n) // v4 (survivor greenlist) — same rule
+  for (const version of [undefined, null, 0n, 5n, '1', 1]) {
     const minimum = predepositMinimum(version)
     assert.equal(minimum, MIN_BUY_INPUT)
     assert(!predepositAmountAllowed(1n, minimum, cap))
     assert(predepositAmountAllowed(MIN_BUY_INPUT, minimum, cap))
   }
+})
+test('the predeposits getter ABI follows the rules version: 3-tuple from v3 on (v4 included), legacy below', () => {
+  assert.equal(predepositEntryIbco(4n), true)
+  assert.equal(predepositEntryIbco(3n), true)
+  assert.equal(predepositEntryIbco(2n), false)
+  for (const version of [undefined, null, 0n, '3', 3]) assert.equal(predepositEntryIbco(version), false)
 })
 test('MAX respects wallet headroom, global headroom and balance, clamping already-filled caps', () => {
   assert.equal(predepositLimit(100n, 10n, cap, 50n, 49n), 1n)
