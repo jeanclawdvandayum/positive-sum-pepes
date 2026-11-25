@@ -43,6 +43,8 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
   const dnaVersion = usePepeDnaVersion(round.staker)
   const hatchFx = round.staker && dnaVersion !== undefined ? { hatch: { staker: round.staker, dnaVersion } } : {}
   const [claiming, setClaiming] = useState(false)
+  const [exiting, setExiting] = useState<'idle' | 'sign' | 'done'>('idle')
+  const [exitParkedErr, setExitParkedErr] = useState<string | null>(null)
   const [redeemStep, setRedeemStep] = useState<RedeemStep>('idle')
   const [redeemErr, setRedeemErr] = useState<string | null>(null)
   const [unlocking, setUnlocking] = useState<Set<string>>(new Set())
@@ -58,6 +60,13 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
       : undefined
   const redeemable = round.pspBal > 0n
   const needsAllowance = redeemable && round.pspAllowance < round.pspBal
+  // rules v4 opt-out roll: what this wallet's idle capital is worth in the
+  // successor, and what a parked exit pays (flat-curve redemption, fees on top)
+  const nextRound = (round.roundId + 1n).toString()
+  const rides = round.ridesMix ?? 0n
+  const parked = round.parkedShare ?? 0n
+  const parkedMix = perPsp !== undefined ? (parked * perPsp) / 10n ** 18n : undefined
+  const parkedExit = round.exitOpen && parked > 0n
 
   async function redeem() {
     if (!round.hook || !address || round.pspBal <= 0n) return
@@ -166,13 +175,51 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
         )}
       </div>
 
-      {round.unclaimedPredeposit && (
+      {round.unclaimedPredeposit && round.exitOpen !== true && !round.rollSwept && (
         <button className="m-4 rounded border border-line px-4 py-2" disabled={claiming} onClick={async () => {
           setClaiming(true); setRedeemErr(null)
           try { await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'claimPredepositPSP' }, false, hatchFx) }
           catch (e) { setRedeemErr(e instanceof Error ? e.message : 'Predeposit claim failed') }
           finally { setClaiming(false) }
         }}>{claiming ? 'claiming…' : 'claim your predeposit position, then unlock below'}</button>
+      )}
+      {round.exitOpen && (
+        <div className="m-4 rounded-xl border border-line bg-bg-2 p-4 text-xs leading-relaxed text-text-lo">
+          {rides > 0n ? (
+            <p>
+              idle capital rides round {nextRound} by default: about <span className="tabular font-data text-text-hi">{fmtAmount(rides)} mixETH</span> of yours
+              {' '}(staked PSP + your unclaimed pooled-buy share) joins the next round's greenlist tranche when it launches.
+              {parked > 0n ? ' withdraw staked PSP below or exit your parked share to opt out.' : ' withdraw staked PSP below to opt out.'}
+            </p>
+          ) : (
+            <p>idle capital rides round {nextRound} by default. nothing of yours rolls.</p>
+          )}
+          {parkedExit && (
+            <button
+              className="st-btn mt-3 w-full text-xs"
+              disabled={exiting === 'sign'}
+              data-pending={exiting === 'sign' || undefined}
+              onClick={async () => {
+                setExitParkedErr(null); setExiting('sign')
+                try {
+                  await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'exitParkedShare' }, false, hatchFx)
+                  setExiting('done')
+                } catch (e) {
+                  setExitParkedErr(e instanceof Error ? e.message.slice(0, 140) : 'Parked exit failed. Your share still rides.')
+                  setExiting('idle')
+                }
+              }}
+            >
+              {exiting === 'sign' ? 'exiting…' : exiting === 'done' ? '✓ exited the roll' : `exit parked share for ≈${parkedMix !== undefined ? fmtAmount(parkedMix) : '…'} mixETH + fees (stay out of round ${nextRound})`}
+            </button>
+          )}
+          {exitParkedErr && <p role="alert" className="mt-2 break-words text-xs text-phase-critical">{exitParkedErr}</p>}
+        </div>
+      )}
+      {round.rollSwept && rides > 0n && (
+        <p className="m-4 rounded border border-line bg-bg-2 p-4 text-xs leading-relaxed text-text-lo">
+          your idle capital rode into round {nextRound}: <span className="tabular font-data text-text-hi">{fmtAmount(rides)} mixETH</span> joined its greenlist tranche. claim it there.
+        </p>
       )}
       {round.claimablePot > 0n && (
         <button className="m-4 rounded border border-line px-4 py-2" disabled={claiming} onClick={async () => {

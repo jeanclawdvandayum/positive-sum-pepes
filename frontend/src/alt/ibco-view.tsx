@@ -45,6 +45,9 @@ export interface AltIbcoModel {
   onLaunch: (() => void) | undefined
   launchable: boolean
   myClaimed: boolean | undefined
+  /** rules v4 opt-out roll: undefined on rounds whose contracts predate it */
+  projectedBoot: bigint | undefined
+  myRide: bigint | undefined
 }
 
 const POT_BPS = 1000n // 10% of the pool seeds the countdown pot
@@ -111,6 +114,9 @@ export default function AltIbcoView(m: AltIbcoModel) {
           <span style={{ width: `${fillPct}%` }} />
         </div>
         <p className="pool-note">{cap - total > 0n ? `${fmtAmount(cap - total, 0)} mixETH remaining` : 'pool full — launch is open'}</p>
+        {m.projectedBoot !== undefined && m.projectedBoot > total && (
+          <p className="pool-note">launch boot <strong className="tabular">{fmtAmount(m.projectedBoot, 0)} mixETH</strong>, incl. {fmtAmount(m.projectedBoot - total, 0)} idle capital riding in from round {m.roundId - 1n}. it never counts toward the cap.</p>
+        )}
         <div className="pool-stats">
           <div className="pool-stat">
             <strong>{m.depositors !== undefined ? m.depositors.toString() : '—'}</strong>
@@ -125,6 +131,9 @@ export default function AltIbcoView(m: AltIbcoModel) {
             <span>FOR EVERY FROG</span>
           </div>
         </div>
+        {m.myRide !== undefined && m.myRide > 0n && (
+          <p className="pool-note">your idle capital from round {m.roundId - 1n} rides this round by default: about <strong className="tabular">{fmtAmount(m.myRide, 0)} mixETH</strong> joins your greenlist share at launch. exit it from that round's graveyard before launch to opt out.</p>
+        )}
       </div>
     </section>
 

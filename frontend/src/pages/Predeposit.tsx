@@ -143,6 +143,16 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     { to: hasPrevStaker ? prevStaker : undefined, abi: stakerAbi, functionName: 'survivor', args: [address ?? ZERO] },
   ], rules3 && hasPrevStaker && !!address, 15000)
   const prevSurvivor = survivorRaw as boolean | undefined
+  // rules v4 opt-out roll (own calls: a legacy round reverts on these, and a
+  // revert in a batch would starve the reads above — undefined = not shown)
+  const [bootRaw] = useRpcReads([
+    { to: round.controller, abi: controllerAbi, functionName: 'projectedBoot' },
+  ], rules3 && !!round.controller, 30000)
+  const projectedBoot = bootRaw as bigint | undefined
+  const [rideRaw] = useRpcReads([
+    { to: hasPrevStaker ? prevStaker : undefined, abi: stakerAbi, functionName: 'rolledEntitlement', args: [address ?? ZERO] },
+  ], rules3 && hasPrevStaker && !!address, 15000)
+  const myRide = rideRaw as bigint | undefined
   const [uploadedTree, setUploadedTree] = useState<GreenlistTree | undefined>(undefined)
   const [uploadError, setUploadError] = useState<string | null>(null)
   useEffect(() => { setUploadedTree(undefined); setUploadError(null) }, [round.controller])
@@ -374,6 +384,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     canSubmit={canSubmit} busy={busy} stepLabel={cta} onSubmit={runDeposit} error={error}
     launched={launched} onLaunch={pd?.launchable ? launch : undefined} launchable={!!pd?.launchable}
     myClaimed={myDep?.claimed}
+    projectedBoot={projectedBoot} myRide={myRide}
   />
   return (
     <div className={`pd-page space-y-4 ${variant === "alt" ? "alt-predeposit" : ""}`}>
@@ -450,6 +461,10 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
             {rules3 && pd && pd.greenTotal !== undefined && !uncapped && <div className="pd-green-share h-1.5 overflow-hidden rounded-full bg-sky-100" aria-hidden="true">
               <div className="h-full rounded-full bg-emerald-500" style={{ width: `${Math.min(100, Number((pd.greenTotal * 10000n) / (pd.cap > 0n ? pd.cap : 1n)) / 100)}%` }} />
             </div>}
+            {pd && projectedBoot !== undefined && projectedBoot > pd.total && <p className="mt-2 break-all text-xs text-slate-500">
+              launch boot incl. the previous round's idle capital: <span className="font-data text-slate-700">{wadToExact(projectedBoot)} mixETH</span>
+              {' '}({wadToExact(projectedBoot - pd.total)} rolls in; never counts toward the cap)
+            </p>}
             {pd && <p className="mt-2 break-all text-xs text-slate-500">
               {predepositRemainder(pd.total, pd.cap, predepositVersion)}
               {rules3 && pd.greenTotal !== undefined ? ` · ${wadToExact(pd.greenTotal)} greenlist mixETH` : ''}
@@ -469,6 +484,9 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
                 <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">your predeposit (mix)</div>
               </div>
             </div>
+            {myRide !== undefined && myRide > 0n && <p className="mt-3 rounded-2xl bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800">
+              your idle capital from round {(round.id - 1n).toString()} rides this round by default: about <span className="font-data">{wadToExact(myRide)} mixETH</span> joins your greenlist share at launch. exit it from that round's graveyard before launch to opt out.
+            </p>}
           </div>
 
           <div ref={pickerRef} className="pd-picker min-w-0 lg:col-start-1 lg:row-start-1 lg:row-span-2">

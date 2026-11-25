@@ -1,7 +1,7 @@
 import { readPositions, mapBatched } from '../../lib/positions'
 import { useEffect, useState } from 'react'
 import { useAccount } from 'wagmi'
-import { factoryAbi, controllerAbi, hookAbi, erc20Abi } from '../../lib/abi'
+import { factoryAbi, controllerAbi, hookAbi, stakerAbi, erc20Abi } from '../../lib/abi'
 import { readPredeposit } from '../../lib/predepositState'
 import { rpcCall } from '../../lib/rpc'
 import { ADDRESSES } from '../../lib/config'
@@ -27,9 +27,17 @@ export interface GraveyardRound {
   pspAllowance: bigint
   positions: { id: bigint; amount: bigint; pendingFees: bigint }[]
   unclaimedPredeposit: boolean
+  /// rules v4 opt-out roll. undefined on rounds whose contracts predate it.
+  exitOpen: boolean | undefined
+  rollSwept: boolean | undefined
+  parkedShare: bigint | undefined
+  ridesMix: bigint | undefined
 }
 
 type RoundRow = [`0x${string}`, `0x${string}`, `0x${string}`, boolean, string]
+
+/// rules-v4 views a legacy corpse never had: absent, never fatal
+const soft = <T>(p: Promise<T>) => p.catch(() => undefined)
 
 export function useGraveyard(): {
   rounds: GraveyardRound[]
@@ -82,6 +90,7 @@ export function useGraveyard(): {
             token: token as `0x${string}`, controller: controller as `0x${string}`, hook: hook as `0x${string}`,
             staker, mode: Number(mode), reserve: reserve ?? 0n, supply: supply ?? 0n, pot,
             pspBal: 0n, pspAllowance: 0n, positions: [], claimablePot: 0n, unclaimedPredeposit: false,
+            exitOpen: undefined, rollSwept: undefined, parkedShare: undefined, ridesMix: undefined,
           }
 
           // wallet-scoped reads
@@ -100,7 +109,20 @@ export function useGraveyard(): {
             // loads on the deployed v2 round.
             const deposit = await readPredeposit(controller, me)
             gr.unclaimedPredeposit = deposit.mixETHAmount > 0n && !deposit.claimed
-            if (staker) gr.positions = await readPositions(staker, me, true)
+            if (staker) {
+              const [staked, frozen, swept, parked, rides] = await Promise.all([
+                readPositions(staker, me, true),
+                soft(rpcCall(staker, stakerAbi, 'survivorsFrozen') as Promise<boolean>),
+                soft(rpcCall(staker, stakerAbi, 'rolledSwept') as Promise<boolean>),
+                soft(rpcCall(controller as `0x${string}`, controllerAbi, 'parkedShareOf', [me]) as Promise<bigint>),
+                soft(rpcCall(staker, stakerAbi, 'rolledEntitlement', [me]) as Promise<bigint>),
+              ])
+              gr.positions = staked
+              gr.rollSwept = swept
+              gr.parkedShare = parked
+              gr.ridesMix = rides
+              gr.exitOpen = frozen === undefined || swept === undefined ? undefined : frozen && !swept
+            }
           }
           found.push(gr)
         }

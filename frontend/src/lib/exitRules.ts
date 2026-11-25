@@ -33,7 +33,7 @@ export function assertRoundExit(round: ExitRound, action: ExitAction) {
     zapExit ||
     (same(address, round.hook) && ['redeemBacking', 'claimPot'].includes(functionName)) ||
     (same(address, round.staker) && ['withdraw', 'claimFees', 'claimAllTo', 'requestWithdraw'].includes(functionName)) ||
-    (same(address, round.controller) && functionName === 'claimPredepositPSP') ||
+    (same(address, round.controller) && ['claimPredepositPSP', 'exitParkedShare'].includes(functionName)) ||
     (same(address, round.token) && functionName === 'approve' && same(args[0], round.hook))
   if (!allowed) throw new Error('This action is not an exit from the selected round.')
 }

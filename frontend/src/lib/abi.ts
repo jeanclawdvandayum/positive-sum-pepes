@@ -51,6 +51,15 @@ export const controllerAbi = parseAbi([
   'function GREEN_ROOT() view returns (bytes32)',
   'function PREV_STAKER() view returns (address)',
   'function predepositPepe(address user) view returns (uint256)',
+  // opt-out auto-roll (rules v4): a dead round's unclaimed IBCO shares ride
+  // into the successor by default; exitParkedShare is the owner-only opt-out.
+  'function parkedShareOf(address) view returns (uint256)',
+  'function exitParkedShare()',
+  'function projectedBoot() view returns (uint256)',
+  'function greenPoolProjected() view returns (uint256)',
+  'function rolledBootMix() view returns (uint256)',
+  'function greenPoolMix() view returns (uint256)',
+  'function carryBonusMixETH() view returns (uint256)',
   'function launchPooledBuy()',
   'function PREDEPOSIT_RULES_VERSION() view returns (uint256)',
   'function PREDEPOSIT_CAP_PER_WALLET() view returns (uint256)',
@@ -78,6 +87,16 @@ export const legacyControllerAbi = parseAbi([
 export const stakerAbi = parseAbi([
   // rules v4: the frozen survivor map is the next round's greenlist.
   'function survivor(address) view returns (bool)',
+  'function survivorsFrozen() view returns (bool)',
+  'function survivorCount() view returns (uint256)',
+  // rules v4: idle capital rides the successor; exit before the sweep to opt out.
+  'function rolledSwept() view returns (bool)',
+  'function rollSuccessor() view returns (address)',
+  'function rollPSP() view returns (uint256)',
+  'function rollMix() view returns (uint256)',
+  'function rolledEntitlement(address) view returns (uint256)',
+  'function projectedRoll() view returns (uint256)',
+  'function sweepRolledMix() returns (uint256 amount)',
   'function NFT_INTERFACE_VERSION() view returns (uint256)',
   'function supportsInterface(bytes4 interfaceId) pure returns (bool)',
   'function positions(uint256) view returns (uint256 amount, uint256 startEpoch, uint256 requestEpoch, uint256 creditCheckpoint, uint256 feesPaid)',
@@ -124,6 +143,9 @@ export const stakerAbi = parseAbi([
   'event Locked(address indexed user, uint256 indexed pepeId, uint256 amount)',
   'event Withdrawn(address indexed user, uint256 indexed pepeId, uint256 amount)',
   'event FeesClaimed(address indexed user, uint256 indexed pepeId, uint256 amount)',
+  'event SurvivorsFrozen(uint256 snapshotCount)',
+  'event RollSwept(address indexed successor, uint256 pspIn, uint256 mixETHAmount)',
+  'event ParkedExited(address indexed user, uint256 pspIn, uint256 mixETHOut)',
 ])
 
 /// PepeDescriptor — on-chain SVG art (eth_call-able, pure).

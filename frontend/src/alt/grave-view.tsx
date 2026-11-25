@@ -74,6 +74,8 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
   const dnaVersion = usePepeDnaVersion(round.staker)
   const hatchFx = round.staker && dnaVersion !== undefined ? { hatch: { staker: round.staker, dnaVersion } } : {}
   const [claiming, setClaiming] = useState(false)
+  const [exiting, setExiting] = useState<'idle' | 'sign' | 'done'>('idle')
+  const [exitParkedErr, setExitParkedErr] = useState<string | null>(null)
   const [redeemStep, setRedeemStep] = useState<RedeemStep>('idle')
   const [redeemErr, setRedeemErr] = useState<string | null>(null)
   const [unlocking, setUnlocking] = useState<Set<string>>(new Set())
@@ -266,13 +268,40 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
         </div>
       </section>
 
-      {round.unclaimedPredeposit && (
+      {round.unclaimedPredeposit && round.exitOpen !== true && !round.rollSwept && (
         <button type="button" className="stc-btn grv-banner" disabled={claiming} onClick={async () => {
           setClaiming(true); setRedeemErr(null)
           try { await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'claimPredepositPSP' }, false, hatchFx) }
           catch (e) { setRedeemErr(e instanceof Error ? e.message : 'Predeposit claim failed') }
           finally { setClaiming(false) }
         }}>{claiming ? 'claiming…' : 'claim your predeposit position, then unlock below'}</button>
+      )}
+      {round.exitOpen && (
+        <div className="grv-exit">
+          <p className="stv-copy">
+            {(round.ridesMix ?? 0n) > 0n ? (
+              <>idle capital rides round {(round.roundId + 1n).toString()} by default: about <strong className="tabular">{fmtAmount(round.ridesMix!)} mixETH</strong> of yours (staked PSP plus your unclaimed pooled-buy share) joins the next round's greenlist tranche at launch. {(round.parkedShare ?? 0n) > 0n ? 'withdraw staked PSP below or exit your parked share to opt out.' : 'withdraw staked PSP below to opt out.'}</>
+            ) : (
+              <>idle capital rides round {(round.roundId + 1n).toString()} by default. nothing of yours rolls.</>
+            )}
+          </p>
+          {(round.parkedShare ?? 0n) > 0n && (
+            <button type="button" className="stc-btn stc-btn-primary" disabled={exiting === 'sign'} data-pending={exiting === 'sign' || undefined} onClick={async () => {
+              setExitParkedErr(null); setExiting('sign')
+              try {
+                await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'exitParkedShare' }, false, hatchFx)
+                setExiting('done')
+              }
+              catch (e) { setExitParkedErr(e instanceof Error ? e.message.slice(0, 140) : 'Parked exit failed. Your share still rides.'); setExiting('idle') }
+            }}>
+              {exiting === 'sign' ? 'exiting…' : exiting === 'done' ? '✓ exited the roll' : `exit parked share for ≈${perPsp !== undefined ? fmtAmount(((round.parkedShare ?? 0n) * perPsp) / 10n ** 18n) : '…'} mixETH + fees (stay out of round ${(round.roundId + 1n).toString()})`}
+            </button>
+          )}
+          {exitParkedErr && <p role="alert" className="stc-note stc-crit">{exitParkedErr}</p>}
+        </div>
+      )}
+      {round.rollSwept && (round.ridesMix ?? 0n) > 0n && (
+        <p className="grv-hall-note">your idle capital rode into round {(round.roundId + 1n).toString()}: <strong className="tabular">{fmtAmount(round.ridesMix!)} mixETH</strong> joined its greenlist tranche. claim it there.</p>
       )}
       {exitReady && (
         <div className="grv-exit">
