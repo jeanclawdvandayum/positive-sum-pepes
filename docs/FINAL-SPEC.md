@@ -1,33 +1,36 @@
-# September 14 final spec — sine rules v3
+# Final spec — sine rules v3, predeposit rules v4 (rc1, 2026-11-25)
 
 These rules apply to fresh deployments. Existing contracts retain their deployed rules.
 
-**September 15 review status: release blocked.** The source implements the intended
-price shape and pot-based tickets, but its rounded price and supply can decrease
-at adjacent reserve values. Its fixed table range also lacks the arithmetic
-justification required by the original handoff. See the
-[review](audit/2026-09-15-single-sine-review.md) and the regression tests before
-deploying. This document describes intended rules; it is not proof that the
-current source meets all of them.
+**Status 2026-11-25 (rc1).** The September 15 review's eight findings are all
+resolved (GATE-LOG 2026-09-15 "REVIEW FIXES + MONOTONE NUMERICAL CORE"; fresh-eyes
+reviews 09-16 and 09-18; live Base Sepolia deployments followed on 09-23 and
+09-25). Predeposit rules v4 adds the green and open windows, the survivor
+greenlist and the opt-out auto-roll; the rc1 audit fixed A-F1 (post-sweep husk
+transfers carry fees only, see TODO-SEPOLIA). This document describes intended
+rules; the test suite and GATE-LOG are the evidence, not this text.
 
 ## Timing and deposits
 
 | Setting | Default |
 | --- | --- |
-| IBCO duration | 3 days, or 259,200 seconds |
-| IBCO total cap | Uncapped, represented by `PREDEPOSIT_CAP() == 0` |
-| Wallet cap | Uncapped by default |
+| Green window | 1 day (survivor greenlist of the previous round; round 1 only with an optional csv root; no greenlist = the whole window is open) |
+| Open window | 1 day |
+| Green tranche | 500 mixETH total, `500 / survivorCount` mixETH per greenlisted wallet |
+| IBCO total cap | 1000 mixETH (`PREDEPOSIT_CAP` constant; the factory's rolled-boot carry is exempt from the check but counts toward the total) |
+| Open-phase wallet cap | 10 mixETH per wallet (controller default; the factory passes 0 = default for every round, so the packed wallet-cap slot is unused) |
+| Cooldown after detonation | 1 day (`PSP_COOLDOWN_SEC`; 0 = none); exits stay open, then `freezeSurvivors()` |
 | Maximum active clock | 69:04:20, or 248,660 seconds |
 | Time per whole ladder ticket | 69 seconds |
 | Withdrawal horizon | 28 days across six epoch boundaries |
 
-The controller reports predeposit rules version 2. The UI treats a zero cap as unlimited only for that version. Older rounds keep their cap checks.
+The controller reports predeposit rules version 4 (version 3 added the green window and the csv greenlist; version 4 makes the greenlist the previous round's frozen survivors and adds the roll). The UI treats a zero total cap as unlimited only for version 2 rounds. Older rounds keep their cap checks and their single predeposit window.
 
 A large deposit cannot open the public launch early. Public launch becomes available after the window expires. Existing deposit behavior remains: deposits can continue until launch closes the pool.
 
-The default protocol has public deposits and no wallet whitelist. Every wallet can deposit without a wallet cap. Constructor profiles retain the optional wallet cap for private playtests.
+The default protocol has public deposits and no wallet whitelist. Every wallet can deposit up to the open-phase wallet cap; the green phase only accepts the previous round's frozen survivors (plus an optional round-1 csv list). Only a controller built outside the factory can choose a different open-phase cap.
 
-Constructor timing overrides remain available. The fields are predeposit duration, withdrawal duration, maximum active clock and optional wallet cap. Successor rounds inherit the profile. Their predeposit window starts at final wiring, even after a delayed respawn.
+Constructor timing overrides remain available. The fields are green duration, open duration, withdrawal duration, maximum active clock and optional wallet cap (the factory does not forward the wallet cap to controllers; see the table). Successor rounds inherit the profile. Their predeposit window starts at final wiring, even after a delayed respawn.
 
 The withdrawal engine keeps its six steps. Each default epoch lasts 4 days and 16 hours. The actual wait is about 23 days and 8 hours to 28 days, depending on the request time. Detonation still opens every lock.
 

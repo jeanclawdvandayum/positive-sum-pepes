@@ -26,17 +26,22 @@ node scripts/deployment/base-sepolia.mjs --dry-run
 
 | Setting | Default |
 |---|---|
-| Predeposit window | 86,400 seconds, 24 hours |
-| Withdrawal vest | 3,600 seconds, six ten-minute epochs |
-| Clock window/cap | 15,600 seconds, 04:20:00 |
-| Per-wallet predeposit cap | `0`, uncapped |
+| Green predeposit window (`PSP_GREEN_SEC`) | 86,400 seconds, 24 hours |
+| Open predeposit window (`PSP_OPEN_SEC`) | 86,400 seconds, 24 hours |
+| Withdrawal vest (`PSP_VEST_SEC`) | 2,419,200 seconds, 28 days |
+| Post-detonation cooldown (`PSP_COOLDOWN_SEC`) | 86,400 seconds, 24 hours |
+| Detonation window (`PSP_DET_SEC`) | 248,660 seconds |
+| Open-phase per-wallet cap | 10 mixETH (controller default; `PSP_WALLET_CAP_MIX` is packed but not forwarded) |
+| Green-phase per-wallet cap | 500 mixETH / survivor count |
 | Global predeposit cap | 1,000 mixETH |
 | Minimum public predeposit | One wei, within the caps |
 | Minimum active gross buy / ladder ticket | 0.005 mixETH |
-| Time per complete purchase unit | Up to 260 seconds |
+| Time per complete purchase unit | 69 seconds |
 
-Sine parameters also come from `example.env`. Timing fields use seconds, the
-wallet cap uses whole mixETH, and the sine price/reserve inputs use wei/WAD.
+Sine parameters also come from `example.env` (`PSP_SINE_PL`, wei per PSP at
+launch). Timing fields use seconds and the sine price/reserve inputs use wei/WAD.
+Round 1 may take an optional csv greenlist (`PSP_GREEN_CSV`); every later round's
+greenlist is the previous round's frozen survivor map, no operator action.
 `PSP_DEPLOYER_CUT_TO` optionally sets the immutable fee recipient. Its default
 is the broadcaster.
 
@@ -72,6 +77,34 @@ Factory-derived addresses take precedence over simulation predictions.
 and runtime matches. It uses no explorer API key. The factory's embedded HTML
 is the read-only deployment record from `script/testnet-status.html`. The current
 keeper remains disabled.
+
+## Round transition (predeposit rules v4)
+
+Every step below is permissionless and verified by the release test on the
+deployed bytecode; the UI drives the same calls.
+
+1. Detonation (`controller.detonate()`, give it 1,000,000 gas) opens the exit
+   cooldown. Finished exits pay out; nothing rolls yet.
+2. After `controller.cooldownEnd()`, call `staker.freezeSurvivors()`. This
+   freezes the survivor map (the wallets still staked) and sizes the next
+   greenlist: `GREEN_PER_WALLET` = 500 mixETH / survivor count. Earlier calls
+   revert `CooldownLive`; `reserveSpawn` reverts until the freeze.
+3. `factory.reserveSpawn(1)`, then `factory.birthStep()` three times with at
+   least 12,000,000 gas each. Round N+1 is born with a green window whose
+   greenlist is the frozen survivor map.
+4. Survivors deposit in the green window with `controller.predepositGreen(
+   amount, new bytes32[](0))` (empty proof); everyone else waits for the open
+   window and uses `controller.predeposit(amount)` (10 mixETH per wallet).
+5. `controller.launchPooledBuy()` after both windows. It sweeps the previous
+   round's locked PSP into the new green tranche (`rolledBootMix`); survivors
+   claim their share through `claimPredepositPSP()` on the new controller, once
+   per wallet.
+
+Opting out means exiting before step 5: `requestWithdraw` + `withdraw` on a
+live position, or `exitParkedShare` on the parked genesis share. After the
+sweep those calls revert (`RolledAway`) and the NFT is a husk: its fees stay
+claimable forever, and transferring it carries fees only, never the rolled
+claim, which stays with the wallet that held the stake at the sweep.
 
 ## Outputs and switching the UI
 

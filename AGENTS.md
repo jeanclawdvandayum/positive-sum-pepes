@@ -1,3 +1,40 @@
+# Current amendment — 2026-11-25 (`rc1`: rules v4 + opt-out auto-roll)
+
+Supersedes every "same tx" / "next predeposit window" sentence below. Binding
+spec: `docs/FINAL-SPEC.md` ("Survivor greenlist and auto-roll", "What rides").
+- **Round shape (PREDEPOSIT_RULES_VERSION = 4):** GREEN window -> OPEN window
+  -> `launchPooledBuy`. The green phase only exists when the round has a
+  greenlist: round 1 via an optional `PSP_GREEN_CSV` Merkle root, every later
+  round via the frozen survivor map of its predecessor. Without a greenlist the
+  whole window is open. Green tranche: 500 mixETH total, `GREEN_PER_WALLET =
+  500 ether / survivorCount`, open phase per wallet = `PSP_WALLET_CAP_MIX`.
+- **Death is no longer one tx:** `detonate()` flattens the curve, opens every
+  lock and starts `COOLDOWN_DURATION` (factory `cooldownWindowSec`; 0 = none).
+  Stakers keep exiting during the cooldown (that is the opt-out). After it
+  ends anyone calls `staker.freezeSurvivors()` (needs `flatTime`), then
+  `factory.reserveSpawn` + `birthStep` x3 births the successor (EIP-170-sized
+  controller, `ControllerInitCode` SSTORE2 shards, `ControllerDeployer`).
+- **Auto-roll (RULED 2026-11-25):** the staked principal of every position and
+  every unclaimed IBCO share of the virtual genesis lock, both tranches, ride.
+  At the successor's `launchPooledBuy` the dead round's whole locked PSP is
+  redeemed on the flat curve and the mixETH lands in the successor's green
+  tranche (`rolledBootMix`). Entitlements are per wallet, pro-rata Q128
+  (`rolledEntitlement`), claimed once per wallet (`rolledClaimed`). NFTs stay
+  as husks with fee claims only; post-sweep transfers never move the stake
+  book (`_transfer` freezes `_stakedByOwner` once `rolledSwept`).
+- **Env knobs:** `PSP_GREEN_SEC` / `PSP_OPEN_SEC` / `PSP_COOLDOWN_SEC` /
+  `PSP_VEST_SEC` / `PSP_DET_SEC` / `PSP_WALLET_CAP_MIX` / `PSP_SINE_PL` /
+  `PSP_GREEN_CSV`. `PSP_PREDEPOSIT_SEC` and `PSP_SINE_P0/PREK/PTARGET/
+  TARGET_RESERVE/AMPBPS` are retired: the deploy script reverts, the runner
+  throws. A factory built with `roundTimings == 0` (direct construction only;
+  the deploy script always packs non-zero) gives every controller 1d green, 1d
+  open, 28d vest and ignores `setOpenWindow`; the factory never forwards the
+  packed wallet cap (every controller: 10 mixETH open-phase cap, 1000 mixETH
+  total).
+- **Release path:** `scripts/deployment/base-sepolia.mjs` (gate -> deploy ->
+  manifest schema 5 -> `test/integration/BaseSepoliaRelease.t.sol` on the
+  deployed bytecode). Counts: latest GATE-LOG entry.
+
 # Current amendment — 2026-09-06
 
 Follow-up: earned fees survive vesting and payout failures. Use the explicit
@@ -34,8 +71,9 @@ spec). Each round: PSP mints/burns along a **tilted-sine bonding curve** inside
 `CurveHook` (quote currency: mixETH). A 72-hour countdown arms at launch; buys
 add +5 min per whole PSP bought. When the clock strikes zero, trading halts and
 anyone can `detonate()`: the fee pot pays out to a last-10-buyers ladder, the
-curve flattens, every staked lock opens instantly, and the next round's
-predeposit window is born in the same tx. After detonation, PSP redeems against
+curve flattens, every staked lock opens instantly; after the cooldown the
+survivor set is frozen and the successor is born (rules v4, see the top
+amendment). After detonation, PSP redeems against
 the dead curve's reserves **forever** (payout frozen at death). There is **no
 governance** — the clock is the only death authority, enforced by a grep gate.
 
@@ -92,7 +130,7 @@ forge script script/DeployReinvestor.s.sol …
 ```
 
 - Modes: `PSP_TESTNET=1` (SepoliaMixETH + free MixETHFaucet, fast env-tunable
-  timings: `PSP_PREDEPOSIT_SEC`/`PSP_VEST_SEC`, wallet cap
+  timings: `PSP_GREEN_SEC`/`PSP_OPEN_SEC`/`PSP_COOLDOWN_SEC`/`PSP_VEST_SEC`, wallet cap
   `PSP_WALLET_CAP_MIX`), `PSP_ANVIL=1` (MockMixETH+MockPoolManager local e2e,
   then `DRIVE_FACTORY`/`DRIVE_ZAPIN` for `DriveAnvil.s.sol`), Base mainnet
   default (canonical v4 PM `0x000000000004444c5dc75cB358380D2e3dE08A90` — the
@@ -126,16 +164,20 @@ link is automatic on 84532).
 Deployed per round by `PSPFactory` (fresh contracts each round):
 
 - **`PSPFactory`** — round registry, sine curve params, **staged spawn**:
-  `reserveSpawn(fromRoundId)` (permissionless, commits entropy-salted CREATE2
-  salts, bounded mine, cheap-fail) then `birthRound()` (all CREATE2s, zero gas
-  variance). `spawnNextRound` = composed one-tx shim; `deployRound` = genesis
+  `reserveSpawn(fromRoundId)` (permissionless once the previous round is
+  destroyed AND its survivors are frozen, commits entropy-salted CREATE2
+  salts, bounded mine, cheap-fail) then `birthStep()` x3 (resumable: contracts,
+  periphery, wiring; `birthRound()` composes them). `spawnNextRound` = reserve +
+  birth in one tx, same freeze gate. `deployRound` = genesis
   shim. `RoundDeployed` fires at birth; `SpawnReserved` at reserve.
-- **`RoundController`** — predeposit (wallet-capped) → `launchPooledBuy` →
-  Active; fee forwarding; **`detonate()`**: gated `block.timestamp >=
-  hook.detonationAt()`, one tx = pot frozen → `setMode(Flat)` → `flatTime` set
-  (opens every lock) → factory `markDestroyed` + `spawnNextRound` (precomputed
-  selectors, EIP-170). Idempotent via mode check; spawn bounce reverts
-  atomically (retry next block). Governance surface is gone.
+- **`RoundController`** — green/open predeposit (wallet-capped) →
+  `launchPooledBuy` (pulls the predecessor's rolled mix into the green
+  tranche) → Active; fee forwarding; **`detonate()`**: gated
+  `block.timestamp >= hook.detonationAt()`, one tx = pot frozen →
+  `setMode(Flat)` → `flatTime` set (opens every lock) → factory
+  `markDestroyed` + cooldown start. Successor birth is a separate resumable
+  flow (see the top amendment). Idempotent via mode check. Governance surface
+  is gone.
 - **`CurveHook`** — the V4 hook and the game:
   - **Clock**: `detonationAt` = now + 72h at Active; each curve buy adds
     `5 min × floor(pspOut/1e18)`, capped at now+72h, emits `TimeAdded` (the
@@ -185,9 +227,9 @@ Deployed per round by `PSPFactory` (fresh contracts each round):
   chopping. `scripts/sine_oracle.py` is the python oracle twin for
   cross-checking. Zone curves (ladder/Curve1-3Zones/LinearZonesLean) are
   STASHED — `src/curves/CURVES-STASH.md` — not deployed; `PSP_CURVE` is
-  retired (only a stale comment label remains). Sine shape tunes via env:
-  `PSP_SINE_P0` / `PSP_SINE_PREK` / `PSP_SINE_MAGM` / `PSP_SINE_LNTOP` /
-  `PSP_SINE_AMPBPS` (defaults = dial-lab verified 45° tilt).
+  retired (only a stale comment label remains). Sine shape under rules v3 is
+  fixed (tilted sine, `PSP_SINE_PL` launch price only); the old
+  `PSP_SINE_P0` / `PREK` / `MAGM` / `LNTOP` / `AMPBPS` env overrides are retired.
 - **Testnet**: `src/testnet/SepoliaMixETH` (dumb 1:1, public free mint) +
   `MixETHFaucet` (stateless free drip, 0.0001 ETH → 100 mix). The old
   unbacked-faucet + `zapOut.redeemETH` combo is why the testnet UI dropped

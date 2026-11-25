@@ -3,15 +3,45 @@
 End-to-end checklist for shipping a playtest round of PSP. Work top to
 bottom; every box is a verifiable step.
 
+**2026-11-25 RC1 (rules v4: survivor greenlist + opt-out auto-roll).** Same
+runner, new round shape: GREEN window -> OPEN window -> launch, then
+detonation -> COOLDOWN -> `staker.freezeSurvivors()` -> `reserveSpawn` +
+`birthStep` x3. Knobs: `PSP_GREEN_SEC` / `PSP_OPEN_SEC` / `PSP_COOLDOWN_SEC`
+(runner defaults 86400 each) / `PSP_VEST_SEC` / `PSP_DET_SEC` /
+`PSP_WALLET_CAP_MIX`; `PSP_PREDEPOSIT_SEC` and the five old `PSP_SINE_*` shape
+knobs are retired (the deploy script reverts on them). Surviving positions
+ride into the successor's green tranche by default; exiting before the launch
+is the opt-out. `example.env` is the template; the release test
+`test/integration/BaseSepoliaRelease.t.sol` runs on the deployed bytecode.
+
 **2026-09-07 FRESH BASE SEPOLIA RELEASE PREPARATION.** Use
 [BASE-SEPOLIA-DEPLOY.md](docs/audit/BASE-SEPOLIA-DEPLOY.md) and
 `node scripts/deployment/base-sepolia.mjs --dry-run`. That runbook supersedes
-the historical commands and defaults below. The current profile is 2h predeposit,
-1h vesting, 2h clock and an uncapped wallet within the 500 mixETH global cap.
-Predeposits accept positive dust; active buys/tickets use 0.005 mixETH and +4:20.
+the historical commands and defaults below. The current profile (rc1) is 1d
+green + 1d open predeposit windows, 28d vest, 1d cooldown, a 10 mixETH
+open-phase wallet cap and a 1000 mixETH global cap. Predeposits accept positive
+dust; active buys/tickets use 0.005 mixETH and +4:20.
+
 The runner isolates receipts, verifies current code and wiring, deploys the
 reinvestor from confirmed state, and generates frontend settings. Real writes
 require `--broadcast` with a keystore/sender. Names remain a separate rollout.
+
+**2026-11-25 RC1 AUDIT FIXES (three focused reports).** A-F1 confirmed by PoC
+(`test/HuskTransferAfterSweep.t.sol`): after the launch sweep a husk transfer
+moved the seller's stake into the buyer's wallet-keyed `rolledClaimed` ledger,
+so a seller who had claimed could sell the husk and the buyer claimed again.
+Fix: `_stakedByOwner` is frozen once `rolledSwept` — a post-sweep husk carries
+fees only, the rolled entitlement stays with the wallet that held the stake at
+the sweep. Plus a `survivorsFrozen` guard on `sweepRolledMix` (defense in
+depth; the factory already gates birth on it) and stale packing/NatSpec
+comments corrected (legacy `PREDEPOSIT_CAP_PER_WALLET` slot, `setOpenWindow`).
+Byte budget: the guard pushed `StakerDeployer` to 24,014 (pin < 24,000), paid
+with real shrinks, not the pin: `setRollSuccessor` is factory-only (the
+controller branch had no caller) and the three strict fee payouts share
+`_sendFees`; `StakerDeployer` 23,603, `PSPStaker` 21,546.
+Frontend: rules-v4 rounds now use the IBCO `predeposits` ABI, the 1-wei
+predeposit minimum, and the phase-aware green/open limits on the play page's
+predeposit widget.
 
 **2026-09-03 BASE SEPOLIA DEPLOY-READY (sigma-testnet).** Everything below is
 prepared; the only manual step is filling `example.env` (→ `.env`):
@@ -21,9 +51,10 @@ prepared; the only manual step is filling `example.env` (→ `.env`):
    `VITE_MIX` / `VITE_FAUCET` (faucet UI is env-gated) and `VITE_REINVESTOR`.
 2. **RETIRED knobs deleted from the env template**: `PSP_VOTE_SEC` (carpet
    governance is gone — the detonation clock replaced it, CLOCK-REDESIGN §4)
-   and `PSP_CURVE` (sine-only since 77a528d4). Live knobs:
-   `PSP_PREDEPOSIT_SEC` / `PSP_VEST_SEC` / `PSP_WALLET_CAP_MIX` (fast-playtest
-   defaults 2h / 1h / 10) + optional `PSP_SINE_*` shape overrides.
+   and `PSP_CURVE` (sine-only since 77a528d4). Live knobs (rules v4, see the
+   11-25 entry at the top): `PSP_GREEN_SEC` / `PSP_OPEN_SEC` / `PSP_COOLDOWN_SEC` /
+   `PSP_VEST_SEC` / `PSP_WALLET_CAP_MIX` + `PSP_SINE_PL`; `PSP_PREDEPOSIT_SEC`
+   and the five old `PSP_SINE_*` shape overrides are retired as of 11-25.
 3. `foundry.toml`: `[profile.base_sepolia]` + `base_sepolia` etherscan entry
    (Etherscan V2 — the one key verifies on 84532/Basescan).
 4. `frontend/.env.basesepolia.example` added (84532 wiring already in
@@ -55,6 +86,9 @@ prepared; the only manual step is filling `example.env` (→ `.env`):
    0 = uncapped (mainnet/legacy tests unchanged); testnet deploy packs 10
    (PSP_WALLET_CAP_MIX, default 10) — per-BENEFICIARY on the public path,
    carry exempt
+   (superseded 2026-11-25: that slot is the legacy `PREDEPOSIT_CAP_PER_WALLET`
+   getter only; rules v3/v4 enforce `OPEN_PER_WALLET`, 10 mixETH on every
+   factory-born round, `PSP_WALLET_CAP_MIX` is no longer forwarded)
 8. voting is per-NFT: voteCarpetBomb(uint256[] pepeIds, bool) with per-pepe
    dedup (lastVotedPepeOn); UI gets a pepe selector (weight, unstaking, and
    voted states shown; default = all votable pepes)
@@ -62,10 +96,10 @@ Also: BBase warps to a realistic epoch (foundry ts=1 → epoch 0 collides
 with the staker's lastPointEpoch==0 "never anchored" sentinel — totalWeight
 read 0 in pure-genesis scenarios; the old quorum-vs-0 passed vacuously).
 
-Timings cheat-sheet (testnet profile, packed by the deploy script):
-2h predeposit offer · 1h unstake vest (6 × 10m decay epochs) · 30m bomb
-vote · 3d flat exit (constant). All three tunables: PSP_PREDEPOSIT_SEC /
-PSP_VEST_SEC / PSP_VOTE_SEC (defaults are the fast profile above).
+Timings cheat-sheet (HISTORICAL, pre-clock-redesign; superseded by the rules-v4
+windows above): 2h predeposit offer · 1h unstake vest (6 × 10m decay epochs) ·
+30m bomb vote · 3d flat exit (constant). The tunables named below are retired:
+PSP_PREDEPOSIT_SEC / PSP_VEST_SEC / PSP_VOTE_SEC.
 
 ---
 

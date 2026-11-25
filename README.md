@@ -3,8 +3,9 @@
 a memecoin with a mechanical soul. **PSP** mints and burns along a deterministic bonding curve inside a [uniswap v4](https://v4.uniswap.org) hook — no standard LP positions; round settlement follows the detonation clock. the entire reserve sits in mixETH (an ETH yield token), so the pot earns from *outside* the game: your backing compounds whether the chart is green or not. the intended external yield source is production mixETH; the public-mint testnet token does not demonstrate that yield.
 
 - **bonding curve market** — every buy climbs a preset price curve; every sell walks it back down. sells pay a toll that flows to stakers.
-- **stake & earn** — lock PSP and every curve fee flows to you pro-rata, in mixETH. unstaking vests in six steps over about 28 days; detonation opens every lock instantly.
-- **detonation clock** — a countdown capped at 69:04:20 arms at launch, and buys add 69 seconds per whole ticket unit at the current ticket price. at zero anyone can settle the round: the fee pot pays a last-ten-buyers ladder, the curve flattens, locks open, and the next round is born in the same transaction.
+- **stake & earn** — lock PSP and every curve fee flows to you pro-rata, in mixETH. unstaking vests in six steps over about 28 days; detonation opens every lock instantly, and a cooldown window follows for exits.
+- **detonation clock** — a countdown capped at 69:04:20 arms at launch, and buys add 69 seconds per whole ticket unit at the current ticket price. at zero anyone can settle the round: the fee pot pays a last-ten-buyers ladder, the curve flattens, locks open. once the cooldown ends the survivor set is frozen and the next round is born.
+- **survivors ride by default** — staked positions that stay through the cooldown roll into the next round's green tranche when it launches: their backing redeems on the flat curve and the mixETH re-enters as the survivor's share (pro-rata, 500 mixETH green cap). the pepe NFT stays with you as a husk that keeps its fee claims. exiting before the launch is the opt-out.
 - **your pepe** — every stake hatches a fully on-chain generated pepe NFT: 8-axis DNA (expression / eyes / hat / eyewear / item / skin / iris / background), 100,000,000 combinations, rendered to SVG at view time from RLE stamps inside the contract. no IPFS, no servers.
 
 ## quickstart
@@ -16,27 +17,30 @@ bash scripts/check-audit.sh  # deterministic contract + frontend audit gates
 
 ## deploy to base sepolia
 
-the full deploy (factory + round 1 + hook + on-chain UI + zaps) is one script,
-plus a required second pass for the reinvestor:
+the release runner does everything in order: the audit gate, the factory +
+round 1 deploy, the reinvestor pass, a wiring/bytecode/rules manifest with a
+frontend env, and the release tests against the deployed bytecode on a local
+fork. default is an isolated local rehearsal (no keys, no live writes):
 
 ```bash
-cp example.env .env          # fill PRIVATE_KEY, BASE_SEPOLIA_RPC_URL, ETHERSCAN_API_KEY
-source .env
-
-# free fork dry-run first — zero gas, full path:
-PSP_FORK=1 PSP_TESTNET=1 PSP_PM=0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408 \
-  forge script script/DeployPSP.s.sol --fork-url $BASE_SEPOLIA_RPC_URL \
-  --private-key 0x0000000000000000000000000000000000000000000000000000000000000001
-
-# the real thing:
-forge script script/DeployPSP.s.sol --rpc-url $BASE_SEPOLIA_RPC_URL \
-  --private-key $PRIVATE_KEY --broadcast --slow
-
-# second pass — staged round addresses are entropy-salted, so the reinvestor
-# reads the REAL chain (PSP_FACTORY / PSP_ZAPIN come from the console output):
-PSP_FACTORY=0x… PSP_ZAPIN=0x… forge script script/DeployReinvestor.s.sol \
-  --rpc-url $BASE_SEPOLIA_RPC_URL --private-key $PRIVATE_KEY --broadcast
+cp example.env .env          # BASE_SEPOLIA_RPC_URL, timings, optional PSP_DEPLOY_ACCOUNT keystore
+set -a; source .env; set +a
+node scripts/deployment/base-sepolia.mjs --out out/releases/rehearsal
 ```
+
+the live release needs the reviewed source committed and a named Foundry
+keystore (`cast wallet import psp-testnet --interactive`):
+
+```bash
+node scripts/deployment/base-sepolia.mjs --broadcast --verify \
+  --account psp-testnet --sender 0x… --out out/releases/live
+```
+
+results land in the run directory: `manifest.json`, `frontend.env`, receipts,
+`build-info` and the sourcify verification. the plain `forge script` two-pass
+flow (`script/DeployPSP.s.sol`, then `script/DeployReinvestor.s.sol` with the
+real `PSP_FACTORY` / `PSP_ZAPIN`) still works for hand-driven runs; see the
+script headers.
 
 uses the canonical uniswap v4 PoolManager on base sepolia, a 1:1 testnet
 mixETH with a free faucet, and env-tunable fast playtest timings. mainnet
