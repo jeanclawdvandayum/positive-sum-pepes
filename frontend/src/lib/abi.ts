@@ -4,6 +4,7 @@ import { parseAbi, type Address } from 'viem'
 /// Minimal, hand-rolled ABIs — only what the UI touches.
 
 export const factoryAbi = parseAbi([
+  ...curveErrorSignatures,
   'function currentRoundId() view returns (uint256)',
   'function rounds(uint256) view returns (address token, address controller, address hook, bool destroyed, string name, string symbol)',
   'function mixETH() view returns (address)',
@@ -66,7 +67,8 @@ export const controllerAbi = parseAbi([
   'function totalPredepositors() view returns (uint256)',
   'function predeposits(address) view returns (uint256 mixETHAmount, uint256 greenAmount, bool claimed)',
   // CLOCK-REDESIGN §4: the clock replaced carpet-bomb governance — detonate
-  // is the one-tx kill (flatten + open locks + mark destroyed + spawn)
+  // is the one-tx kill (flatten + open locks + mark destroyed). Rules v4 moved
+  // the successor's birth behind the cooldown + survivor freeze (factory).
   'function detonate()',
   'function flatTime() view returns (uint256)',
   'function VEST_DURATION() view returns (uint256)',
@@ -85,6 +87,7 @@ export const legacyControllerAbi = parseAbi([
 
 /// PSPStaker — ERC-721 staking positions + pepe art (2026-08-22).
 export const stakerAbi = parseAbi([
+  ...curveErrorSignatures,
   // rules v4: the frozen survivor map is the next round's greenlist.
   'function survivor(address) view returns (bool)',
   'function survivorsFrozen() view returns (bool)',

@@ -111,7 +111,10 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
   //    redemption, all in a single transaction. Hidden until the zap is
   //    deployed (VITE_GRAVE_ZAP) and there is something to exit.
   const GZ = ADDRESSES.graveZap
-  const staked = round.positions.filter(p => p.amount > 0n)
+  // rules v4: once the roll swept, staked principal is gone (withdraw reverts
+  // RolledAway) — only fees, the pot and wallet PSP are left to exit
+  const swept = round.rollSwept === true
+  const staked = round.positions.filter(p => p.amount > 0n && !swept)
   // withdrawn husks can still hold deferred fees — they cannot ride the zap
   // (withdrawFor reverts on zero principal), so their claim runs first
   const husks = round.positions.filter(p => p.amount === 0n && p.pendingFees > 0n)
@@ -290,7 +293,9 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
             { title: 'dead pepe collection', positions: round.positions.filter(p => p.amount === 0n) }].map(group => (
             <Card key={group.title} title={group.title}>
               <p className="mt-1 text-xs text-text-lo">{group.title === 'lePSP positions'
-                ? 'unlock your PSP and redeem it above. earned mixETH stays claimable after detonation.'
+                ? (swept
+                  ? `this round’s locked PSP rode into round ${(round.roundId + 1n).toString()} at its launch. earned mixETH stays claimable here.`
+                  : 'unlock your PSP and redeem it above. earned mixETH stays claimable after detonation.')
                 : 'unlocked, still yours. these pepes carry the scars of past rounds.'}</p>
               {group.positions.length === 0 ? <p className="mt-4 text-xs text-text-lo">{!isConnected ? 'connect wallet to see your pepes.' : 'your collection is empty for this round.'}</p> : (
                 <ul className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -299,11 +304,11 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
                     return <li key={pos.id.toString()} className="min-w-0 rounded-lg border border-line bg-bg-2 p-3 text-sm">
                       <GraveyardArt staker={round.staker} id={pos.id} />
                       <p className="mt-2 truncate font-data" title={pos.id.toString()}>pepe #{fmtPepeId(pos.id)}</p>
-                      {pos.amount > 0n && <p className="mt-1 text-xs text-text-lo">{fmtAmount(pos.amount)} lePSP</p>}
+                      {pos.amount > 0n && <p className="mt-1 text-xs text-text-lo">{swept ? `rode into round ${(round.roundId + 1n).toString()}` : `${fmtAmount(pos.amount)} lePSP`}</p>}
                       {pos.pendingFees > 0n && <button disabled={busy} onClick={() => unlock(pos.id, 0n)} className="mt-3 w-full rounded-lg border border-line bg-bg-1 px-3 py-2 text-xs font-semibold hover:border-accent disabled:opacity-50">
                         {busy ? 'confirming…' : `claim ${fmtAmount(pos.pendingFees)} mixETH`}
                       </button>}
-                      {pos.amount > 0n && <button disabled={busy} onClick={() => unlock(pos.id, pos.amount)} className="mt-2 w-full rounded-lg border border-line bg-bg-1 px-3 py-2 text-xs font-semibold hover:border-accent disabled:opacity-50">
+                      {pos.amount > 0n && !swept && <button disabled={busy} onClick={() => unlock(pos.id, pos.amount)} className="mt-2 w-full rounded-lg border border-line bg-bg-1 px-3 py-2 text-xs font-semibold hover:border-accent disabled:opacity-50">
                         {busy ? 'confirming…' : 'unlock PSP'}
                       </button>}
                       <GravePositionDetails round={round} id={pos.id} amount={pos.amount}/>

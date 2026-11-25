@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { encodeErrorResult, parseAbi, toFunctionSelector } from 'viem'
-import { controllerAbi, hookAbi, zapInAbi, zapOutAbi, registryAbi, reinvestorAbi } from '../src/lib/abi.ts'
+import { controllerAbi, factoryAbi, hookAbi, stakerAbi, zapInAbi, zapOutAbi, registryAbi, reinvestorAbi } from '../src/lib/abi.ts'
 import { userFacingContractError } from '../src/lib/contractErrors.ts'
 import { userFacingRpcError } from '../src/lib/rpcErrors.ts'
 import { confirmTransaction } from '../src/lib/transactions.ts'
@@ -107,4 +107,23 @@ test('atomic wallet failure shows a readable error without fabricating a hash', 
   assert.equal(stages.at(-1)[0], 'failed')
   assert.equal(stages.at(-1)[1], undefined)
   assert.match(stages.at(-1)[2], /maximum input or output/)
+})
+
+test('rules v4 lifecycle reverts read as sentences from every abi that can surface them', () => {
+  for (const [abi, errorName, expected] of [
+    [controllerAbi, 'RolledByDefault', /rides into the next round by default/],
+    [controllerAbi, 'WalletCapExceeded', /per-wallet cap/],
+    [controllerAbi, 'RollWindowClosed', /exit window for this round is closed/],
+    [stakerAbi, 'RolledAway', /already rode into the next round/],
+    [stakerAbi, 'CooldownLive', /cooldown after detonation is still running/],
+    [stakerAbi, 'SurvivorsNotFrozen', /survivors are not frozen yet/],
+    [factoryAbi, 'SurvivorsNotFrozen', /survivors are not frozen yet/],
+    [factoryAbi, 'ReservationStale', /reservation went stale/],
+    [hookAbi, 'NotDetonated', /has not detonated yet/],
+  ]) {
+    const data = encodeErrorResult({ abi, errorName })
+    assert.equal(toFunctionSelector(`${errorName}()`), data.slice(0, 10))
+    assert.match(userFacingContractError(rpcFailure(data)).message, expected)
+    assert.match(userFacingContractError(new Error(`The contract function reverted with ${errorName}().`)).message, expected)
+  }
 })

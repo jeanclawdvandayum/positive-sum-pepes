@@ -152,7 +152,10 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
   //    redemption, all in a single transaction. Hidden until the zap is
   //    deployed (VITE_GRAVE_ZAP) and there is something to exit.
   const GZ = ADDRESSES.graveZap
-  const staked = round.positions.filter(p => p.amount > 0n)
+  // rules v4: once the roll swept, staked principal is gone (withdraw reverts
+  // RolledAway) — only fees, the pot and wallet PSP are left to exit
+  const swept = round.rollSwept === true
+  const staked = round.positions.filter(p => p.amount > 0n && !swept)
   // withdrawn husks can still hold deferred fees — they cannot ride the zap
   // (withdrawFor reverts on zero principal), so their claim runs first
   const husks = round.positions.filter(p => p.amount === 0n && p.pendingFees > 0n)
@@ -351,7 +354,9 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
             <div className="grv-form-head"><span>FORM L-{round.roundId.toString()}</span><span>release</span></div>
             <div className="grv-form-body">
               <h3>lePSP positions</h3>
-              <p className="stv-copy">detonation opened every lock. unlock your PSP and redeem it above. earned mixETH stays claimable after detonation.</p>
+              <p className="stv-copy">{swept
+                ? `this round’s locked PSP rode into round ${(round.roundId + 1n).toString()} at its launch. earned mixETH stays claimable here.`
+                : 'detonation opened every lock. unlock your PSP and redeem it above. earned mixETH stays claimable after detonation.'}</p>
               {stakedPositions.length === 0 ? (
                 <p className="stv-copy">{!isConnected ? 'connect wallet to see your pepes.' : 'no locked positions for this round.'}</p>
               ) : (
@@ -363,7 +368,7 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
                         <GraveArt staker={round.staker} id={pos.id} />
                         <div className="grv-pos-info">
                           <p className="grv-pos-id" title={pos.id.toString()}>pepe #{fmtPepeId(pos.id)}</p>
-                          <p className="micro-label">{fmtAmount(pos.amount)} lePSP</p>
+                          <p className="micro-label">{swept ? `rode into round ${(round.roundId + 1n).toString()}` : `${fmtAmount(pos.amount)} lePSP`}</p>
                         </div>
                         <div className="grv-pos-actions">
                           {pos.pendingFees > 0n && (
@@ -371,9 +376,11 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
                               {busy ? 'confirming…' : `claim ${fmtAmount(pos.pendingFees, 4)} mixETH`}
                             </button>
                           )}
-                          <button type="button" className="stc-btn" disabled={busy} onClick={() => unlock(pos.id, pos.amount)}>
-                            {busy ? 'confirming…' : 'unlock PSP'}
-                          </button>
+                          {!swept && (
+                            <button type="button" className="stc-btn" disabled={busy} onClick={() => unlock(pos.id, pos.amount)}>
+                              {busy ? 'confirming…' : 'unlock PSP'}
+                            </button>
+                          )}
                         </div>
                         <GravePositionDetails round={round} id={pos.id} amount={pos.amount} />
                       </li>

@@ -89,7 +89,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   /// an ibco round whose live phase is still unknown leaves the limit unset
   /// (exposure-increasing actions stay disabled until the facts load).
   const pdIbco = predepositEntryIbco(pdVersion)
-  const pdGreen = pdIbco ? ((pdEntry?.[2] as bigint | undefined) ?? 0n) : 0n
+  const pdGreen = pdIbco ? ((pdEntry?.[1] as bigint | undefined) ?? 0n) : 0n
   const pdWalletCap = pdReads[0] as bigint | undefined
   const pdTotal = pdState?.total ?? round.totalPredeposit
   const pdCap = pdState?.cap ?? round.predepositCap

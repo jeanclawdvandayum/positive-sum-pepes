@@ -329,22 +329,29 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
   /// fresh pepe with the share locked in.
   const [myDep, setMyDep] = useState<{ mixETHAmount: bigint; claimed: boolean } | undefined>(undefined)
   const [claimStep, setClaimStep] = useState<'idle' | 'tx' | 'done' | 'err'>('idle')
+  // rules v4: claims close when a dying round's survivors freeze (RolledByDefault)
+  const [survivorsFrozen, setSurvivorsFrozen] = useState(false)
   useEffect(() => {
     setMyDep(undefined)
     if (!round.controller || !address || (round.mode ?? 0) < 1) return
     let dead = false
     const c = round.controller
     const who = address
+    const staker = round.staker
+    const dying = (round.flatTime ?? 0n) > 0n
     async function tick() {
       try {
-        const d = await readPredeposit(c, who)
-        if (!dead) setMyDep(d)
+        const [d, frozen] = await Promise.all([
+          readPredeposit(c, who),
+          dying && staker ? rpcCall(staker, stakerAbi, 'survivorsFrozen') as Promise<boolean> : Promise.resolve(false),
+        ])
+        if (!dead) { setMyDep(d); setSurvivorsFrozen(frozen) }
       } catch { /* keep last */ }
     }
     tick()
     const iv = setInterval(tick, 6000)
     return () => { dead = true; clearInterval(iv) }
-  }, [round.controller, round.mode, address])
+  }, [round.controller, round.mode, round.staker, round.flatTime, address])
 
   const claimSession = `${address}:${round.controller}`
   const latestClaimSession = useRef(claimSession)
@@ -382,7 +389,7 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
     }
   }
 
-  const claimable = (round.mode ?? 0) >= 1 && myDep !== undefined && !myDep.claimed && myDep.mixETHAmount > 0n
+  const claimable = (round.mode ?? 0) >= 1 && myDep !== undefined && !myDep.claimed && myDep.mixETHAmount > 0n && !survivorsFrozen
 
   const multiBusy = multiStep === 'tx'
 

@@ -60,7 +60,8 @@ export default function AltIbcoView(m: AltIbcoModel) {
   const total = m.state?.total ?? 0n
   const fillPct = cap > 0n ? Math.min(100, Number((total * 10_000n) / cap) / 100) : 0
   const green = m.phaseNow === 0
-  const windowSec = m.facts?.greenSec ?? m.facts?.openSec ?? m.facts?.legacySec ?? 0n
+  // rules v3/v4: the strip counts the live window (green first, then open)
+  const windowSec = (green ? m.facts?.greenSec : m.phaseNow === 1 ? (m.facts?.openSec ?? m.facts?.legacySec) : m.facts?.legacySec) ?? 0n
   const picked = m.reservedId && m.reservedId > 0n ? m.reservedId : m.pickedId
   // "your share if it fills" = this wallet's ownership when the pool reaches
   // the cap — prior deposits + this commit over CAP (mock: 250/1000 = 25%),
@@ -219,7 +220,7 @@ export default function AltIbcoView(m: AltIbcoModel) {
       <section className="ibco-receipt" aria-label="pool receipt">
         <div className="receipt-paper">
           <span className="receipt-title">pool receipt</span>
-          <span className="receipt-sub">round {m.roundId.toString()} · preview · {m.myDep?.claimed ? 'claimed' : 'not yet committed'}</span>
+          <span className="receipt-sub">round {m.roundId.toString()} · preview · {m.myDep?.claimed ? 'claimed' : (m.myDep?.mixETHAmount ?? 0n) > 0n ? 'committed · unclaimed' : 'not yet committed'}</span>
           <span className="receipt-rule" aria-hidden="true" />
           <div className="receipt-row"><span>you commit</span><span>{amt ? wadToExact(m.amountWad) : '0.0'}</span></div>
           <div className="receipt-row fee"><span>→ countdown pot 10%</span><span>{amt ? wadToExact(potCut) : '0.0'}</span></div>
