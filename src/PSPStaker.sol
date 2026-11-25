@@ -168,32 +168,30 @@ contract PSPStaker is ReentrancyGuard {
 
     error CooldownLive(); // freezeSurvivors before flatTime + cooldownDuration
 
-    // ─────────────── Auto-roll into the successor IBCO (rules v4) ───────────────
+    // ─────────────── Auto-roll into the successor IBCO (rules v4, opt-out — scoopy 2026-11-24) ───────────────
 
-    /// @notice mixETH escrowed per wallet by rolling positions out of this
-    ///         graveyard into the successor round's IBCO. Written by
-    ///         rollPositions / rollGenesisPSP after the freeze; frozen at the
-    ///         successor's sweep, when it becomes the claim entitlement.
-    mapping(address => uint256) public rolledMix;
-    /// @notice Total rolled escrow — exactly what the successor sweeps.
-    uint256 public rolledMixTotal;
     /// @notice The successor controller (designated once, at its birth, via
-    ///         factory → dying controller → here). The sole sweeper.
+    ///         the factory). The sole sweeper.
     address public rollSuccessor;
-    /// @notice True once the successor swept the escrow into its launch —
-    ///         rolls and unrolls stop; rolledMix records persist for claims.
+    /// @notice True once the successor swept this round's whole locked PSP
+    ///         into its launch: exits close and every wallet's entitlement
+    ///         freezes at rollPSP / rollMix. Idle capital rides by default —
+    ///         nobody has to send a roll transaction.
     bool public rolledSwept;
+    /// @notice PSP redeemed by the sweep (== totalLocked at that instant) and
+    ///          the mixETH it fetched incl. position 0's fees: the per-wallet
+    ///          entitlement is share × rollMix / rollPSP, derived lazily.
+    uint256 public rollPSP;
+    uint256 public rollMix;
 
-    event Rolled(address indexed owner, uint256 indexed pepeId, uint256 pspIn, uint256 mixETHOut);
-    event GenesisRolled(address indexed user, uint256 pspIn, uint256 mixETHOut);
-    event Unrolled(address indexed user, uint256 mixETHAmount);
-    event RollSwept(address indexed successor, uint256 mixETHAmount);
+    event RollSwept(address indexed successor, uint256 pspIn, uint256 mixETHAmount);
+    event ParkedExited(address indexed user, uint256 pspIn, uint256 mixETHOut);
 
-    error NotFrozen();
+    error NotFlat();       // exit before detonation — a live share claims into an NFT instead
     error RollWindowClosed();
     error AlreadyDesignated();
     error NotRollSuccessor();
-    error NothingToUnroll();
+    error RolledAway();    // withdraw after the sweep: the position rode the roll
 
     // ─────────────── Governance weight — REMOVED (CLOCK-REDESIGN §4) ───────────────
     // totalVotable / totalVotableWeight / voteWeight / pepeVoteWeight /
@@ -682,15 +680,17 @@ contract PSPStaker is ReentrancyGuard {
         return 0;
     }
 
-    /// @notice True between the survivor freeze and the successor's sweep:
-    ///         the window in which parked IBCO shares roll into the successor.
+    /// @notice The exit window: from the survivor freeze until the successor's
+    ///         launch sweep. Inside it a position may still withdraw (PSP out)
+    ///         and a parked share may exitParkedShare (mixETH out); at the
+    ///         sweep every position and share left rides the roll by default.
     function rollWindowOpen() external view returns (bool) {
         return survivorsFrozen && !rolledSwept;
     }
 
-    /// @notice Designate the successor that may sweep the rolled escrow
-    ///         (factory directly at the successor's birth, once; the
-    ///         controller or the factory may call).
+    /// @notice Designate the successor that sweeps this round's locked PSP
+    ///         into its launch (factory directly at the successor's birth,
+    ///         once; the controller or the factory may call).
     function setRollSuccessor(address successor) external {
         if (msg.sender != address(controller) && msg.sender != IRoundController(controller).factory()) {
             revert NotController();
@@ -700,50 +700,15 @@ contract PSPStaker is ReentrancyGuard {
         rollSuccessor = successor;
     }
 
-    /// @notice Roll staked positions into the successor IBCO (rules v4
-    ///         auto-roll): settle fees to the owner, unstake, redeem the
-    ///         principal fee-free against the frozen curve, escrow the mixETH
-    ///         under the OWNER. PERMISSIONLESS post-freeze — keepers, altruists
-    ///         or the owner may drive it; the value only ever lands in the
-    ///         owner's escrow. Stops at the successor's sweep.
-    function rollPositions(uint256[] calldata pepeIds) external nonReentrant {
-        if (!survivorsFrozen) revert NotFrozen();
-        if (rolledSwept) revert RollWindowClosed();
-        ICurveHook hook = ICurveHook(controller.hookAddress());
-        for (uint256 i; i < pepeIds.length; ++i) {
-            uint256 pepeId = pepeIds[i];
-            Position storage pos = positions[pepeId];
-            if (pos.amount == 0) revert NotLocker();
-            address owner = _ownerOf[pepeId];
-            _settleAndPay(pepeId, owner, true);
-
-            uint256 amount = pos.amount;
-            GlobalPoint memory p = _checkpoint();
-            uint256 currentWeight = weightAt(pepeId, p.epoch);
-            if (isWithdrawing[pepeId]) p = _unscheduleDecay(pos, p);
-            p.weight -= currentWeight;
-            points[p.epoch] = p;
-            totalLocked -= amount;
-            _stakedByOwner[owner] -= amount;
-            if (_stakedByOwner[owner] == 0) _setSurvivor(owner, false);
-            delete positions[pepeId];
-            delete isWithdrawing[pepeId];
-
-            psp.forceApprove(address(hook), amount);
-            uint256 mixOut = hook.redeemBacking(amount);
-            rolledMix[owner] += mixOut;
-            rolledMixTotal += mixOut;
-            emit Rolled(owner, pepeId, amount, mixOut);
-        }
-    }
-
-    /// @notice Controller-only: roll one parked genesis share (an unclaimed
-    ///         IBCO share of this dead round) into the successor IBCO. The
-    ///         share's accrued fees pay straight to the user; the principal
-    ///         redeems fee-free and escrows as rolled boot.
-    function rollGenesisPSP(address user, uint256 share) external nonReentrant {
+    /// @notice Controller-only: pay a parked genesis share (an unclaimed IBCO
+    ///         share of this dead round) OUT to its owner — the explicit exit
+    ///         from the default roll. The share's accrued fees pay in mixETH;
+    ///         the principal redeems fee-free against the flat curve (F-9,
+    ///         R/S preserved) and pays in mixETH too. Open from flatTime until
+    ///         the successor's launch sweep; nothing permissionless reaches it.
+    function exitParkedPSP(address user, uint256 share) external nonReentrant {
         if (msg.sender != address(controller)) revert NotController();
-        if (!survivorsFrozen) revert NotFrozen();
+        if (controller.flatTime() == 0) revert NotFlat();
         if (rolledSwept) revert RollWindowClosed();
         if (user == address(0)) revert ZeroAddress();
 
@@ -760,43 +725,77 @@ contract PSPStaker is ReentrancyGuard {
         totalLocked -= share;
         accruedFees[0] -= shareFees;
         feeRemainder[0] -= shareRemainder;
+
+        ICurveHook hook = ICurveHook(controller.hookAddress());
+        psp.forceApprove(address(hook), share);
+        uint256 mixOut = hook.redeemBacking(share);
         if (shareFees != 0) {
-            ICurveHook(controller.hookAddress()).sendFees(user, shareFees);
             totalFeesPaid += shareFees;
+            hook.sendFees(user, shareFees);
         }
-
-        psp.forceApprove(controller.hookAddress(), share);
-        uint256 mixOut = ICurveHook(controller.hookAddress()).redeemBacking(share);
-        rolledMix[user] += mixOut;
-        rolledMixTotal += mixOut;
-        emit GenesisRolled(user, share, mixOut);
+        if (mixOut != 0) {
+            IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(user, mixOut);
+        }
+        emit ParkedExited(user, share, mixOut + shareFees);
     }
 
-    /// @notice Take rolled escrow back out — the IBCO change-of-mind window
-    ///         for rolled capital. Lives until the successor sweeps at its
-    ///         launch; after that the value is committed to the round.
-    function unroll() external nonReentrant {
-        if (rolledSwept) revert RollWindowClosed();
-        uint256 amount = rolledMix[msg.sender];
-        if (amount == 0) revert NothingToUnroll();
-        rolledMix[msg.sender] = 0;
-        rolledMixTotal -= amount;
-        IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(msg.sender, amount);
-        emit Unrolled(msg.sender, amount);
-    }
-
-    /// @notice Successor-only, once: move the whole rolled escrow into the
-    ///         successor's IBCO (called inside its launchPooledBuy). Frozen
-    ///         rolledMix records persist as per-wallet claim entitlements.
+    /// @notice Successor-only, once, inside its launchPooledBuy: redeem the
+    ///         WHOLE locked PSP — every live position plus the genesis lock —
+    ///         fee-free against the flat curve and hand the mixETH to the
+    ///         successor's green tranche. O(1) in positions: per-wallet shares
+    ///         are derived lazily (rolledEntitlement) from the frozen
+    ///         rollPSP / rollMix pair. Position 0's accrued fees and the
+    ///         orphaned fee dust ride along (the rolled boot compounds); NFT
+    ///         positions keep their own fees claimable on the husk forever.
     function sweepRolledMix() external nonReentrant returns (uint256 amount) {
         if (msg.sender != rollSuccessor) revert NotRollSuccessor();
         if (rolledSwept) revert RollWindowClosed();
-        amount = rolledMixTotal;
         rolledSwept = true;
-        if (amount != 0) {
-            IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(msg.sender, amount);
+        ICurveHook hook = ICurveHook(controller.hookAddress());
+        _accrue(0);
+        uint256 fees = accruedFees[0] + pendingFeesMixETH;
+        accruedFees[0] = 0;
+        feeRemainder[0] = 0;
+        pendingFeesMixETH = 0;
+        uint256 pspTotal = totalLocked;
+        uint256 mixOut;
+        if (pspTotal != 0) {
+            rollPSP = pspTotal;
+            psp.forceApprove(address(hook), pspTotal);
+            mixOut = hook.redeemBacking(pspTotal);
+            rollMix = mixOut;
         }
-        emit RollSwept(msg.sender, amount);
+        if (fees != 0) {
+            totalFeesPaid += fees;
+            hook.sendFees(msg.sender, fees);
+        }
+        amount = mixOut + fees;
+        if (mixOut != 0) {
+            IERC20(Currency.unwrap(controller.getMixETH())).safeTransfer(msg.sender, mixOut);
+        }
+        emit RollSwept(msg.sender, pspTotal, amount);
+    }
+
+    /// @notice What `user`'s idle capital in this round is worth in the
+    ///         successor's green tranche, in mixETH: (staked PSP + unclaimed
+    ///         parked share) × rollMix / rollPSP once swept; before that the
+    ///         same share of the live flat-curve projection. Staked PSP moves
+    ///         with the NFT, so the entitlement follows a transfer.
+    function rolledEntitlement(address user) external view returns (uint256) {
+        uint256 share = _stakedByOwner[user] + IRoundController(controller).parkedShareOf(user);
+        if (share == 0) return 0;
+        if (rolledSwept) return rollPSP == 0 ? 0 : Math.mulDiv(share, rollMix, rollPSP);
+        return Math.mulDiv(share, projectedRoll(), totalLocked);
+    }
+
+    /// @notice The whole locked PSP marked at the flat curve's R/S — what the
+    ///         successor sweeps if nobody exits. Exactly rollMix once swept.
+    function projectedRoll() public view returns (uint256) {
+        if (rolledSwept) return rollMix;
+        address hookAddr = controller.hookAddress();
+        if (totalLocked == 0 || hookAddr == address(0)) return 0;
+        ICurveHook hook = ICurveHook(hookAddr);
+        return Math.mulDiv(totalLocked, hook.reserveMixETH(), hook.totalSupplyPSP());
     }
 
     /// @notice Lock PSP into a FRESH sequential pepe (art is a surprise).
@@ -917,6 +916,7 @@ contract PSPStaker is ReentrancyGuard {
     ///         re-stakeable.
     function withdraw(uint256 pepeId) external nonReentrant {
         _requireOwner(pepeId);
+        if (rolledSwept) revert RolledAway();
         Position storage pos = positions[pepeId];
         if (pos.amount == 0) revert NotLocker();
         bool flat = controller.flatTime() != 0;
@@ -955,6 +955,7 @@ contract PSPStaker is ReentrancyGuard {
     ///         position), so this adds no new theft surface.
     function withdrawFor(uint256 pepeId) external nonReentrant {
         _requireAuthorized(pepeId);
+        if (rolledSwept) revert RolledAway();
         address owner = _ownerOf[pepeId];
         Position storage pos = positions[pepeId];
         if (pos.amount == 0) revert NotLocker();

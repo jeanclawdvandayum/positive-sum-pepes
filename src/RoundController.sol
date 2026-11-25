@@ -60,6 +60,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     error WalletCapExceeded(); // per-wallet predeposit cap (scoopy 2026-08-29 — sybil friction)
     error NotFactory(); // carry seeding is factory-only
     error PrevNotFrozen(); // rules v4: survivor greenlist must be snapshotted before birth
+    error RolledByDefault(); // rules v4 opt-out: post-freeze a parked share rolls; exitParkedShare() to leave
+    error RollWindowClosed(); // exit after the successor's launch sweep — the capital rode the roll
 
     // ─────────────── Events ───────────────
     event Predeposited(address indexed user, uint256 ethAmount, uint256 mixETHAmount);
@@ -155,8 +157,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     uint256 public immutable PREDEPOSIT_CAP_PER_WALLET; // 0 = off
     uint256 public predepositStartTime;
 
-    /// @notice Rolled boot (rules v4 auto-roll): the previous round's rolled
-    ///         escrow swept into this round's green tranche at launch.
+    /// @notice Rolled boot (rules v4 opt-out auto-roll): the previous round's
+    ///         idle capital — every position and parked share nobody exited —
+    ///         swept into this round's green tranche at launch.
     uint256 public rolledBootMix;
     /// @notice The green tranche's claim denominator (fresh green deposits +
     ///         rolled boot; carry excluded — its PSP subsidizes the tranche).
@@ -659,10 +662,12 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         if (msg.sender != owner() && !_windowOver() && !_capReached()) revert PredepositOpen();
         predepositClosed = true;
 
-        // Rules v4 auto-roll: sweep the previous round's rolled escrow into
-        // this round's green tranche. One-time and atomic with the launch —
-        // from here the rolled wallets are ordinary IBCO participants whose
-        // claims read the frozen per-wallet records on the previous staker.
+        // Rules v4 opt-out auto-roll: sweep the previous round's idle capital
+        // (whole locked PSP redeemed fee-free) into this round's green
+        // tranche. One-time and atomic with the launch — it also closes that
+        // round's exit window. From here rolled wallets are ordinary IBCO
+        // participants whose claims derive from the previous staker's frozen
+        // rollPSP/rollMix per wallet (rolledEntitlement).
         if (address(PREV_STAKER) != address(0)) {
             rolledBootMix = PREV_STAKER.sweepRolledMix();
         }
@@ -773,13 +778,11 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     }
 
     function _claimPredepositPSP(uint256 pepeId, bool chosen) private {
-        // Rules v4 auto-roll: on a round whose survivors already froze, a
-        // parked share rolls into the successor instead of minting an NFT
-        // that could never join the greenlist (membership froze already).
-        if (staker.rollWindowOpen()) {
-            _rollGenesisShare(msg.sender);
-            return;
-        }
+        // Opt-out auto-roll (scoopy 2026-11-24): once this round's survivors
+        // froze, an unclaimed IBCO share rides the roll by default — no NFT
+        // is minted into a round whose greenlist already froze, and after the
+        // sweep its PSP is gone. The explicit exit is exitParkedShare().
+        if (staker.survivorsFrozen()) revert RolledByDefault();
         uint256 reserved = predepositPepe[msg.sender];
         if (reserved != 0) {
             if (chosen && pepeId != reserved) revert PredepositClosed();
@@ -814,9 +817,11 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         else staker.claimGenesisShare(msg.sender, fresh + rolledPsp);
     }
 
-    /// @dev The unclaimed IBCO entitlement of `user`: the fresh green/open
-    ///      tranche segments plus any unclaimed rolled entitlement (rules v4
-    ///      — rolled survivor escrow rides the green tranche).
+    /// @dev The unclaimed IBCO entitlement of `user`, in PSP: the fresh
+    ///      green/open tranche segments plus any unclaimed rolled entitlement
+    ///      (rules v4 opt-out — the previous round's idle capital rides the
+    ///      green tranche; its mixETH entitlement converts at this round's
+    ///      green tranche price).
     function _unclaimedSharesOf(address user, DepositInfo storage dep)
         internal
         view
@@ -835,35 +840,57 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             }
         }
         if (!rolledClaimed[user] && rolledBootMix != 0) {
-            uint256 rolledMixETH = PREV_STAKER.rolledMix(user);
+            uint256 rolledMixETH = PREV_STAKER.rolledEntitlement(user);
             if (rolledMixETH != 0) {
                 rolled = Math.mulDiv(greenPSPSnapshot, rolledMixETH, greenPool);
             }
         }
     }
 
-    /// @notice Roll a parked IBCO share of this DEAD round into the successor
-    ///         IBCO (permissionless post-freeze, rules v4 auto-roll): no NFT
-    ///         is minted — the share's PSP redeems fee-free against the flat
-    ///         curve and escrows on the staker as the successor's green boot.
-    ///         The keeper path for survivors who never claimed their share.
-    function rollGenesisShare(address user) external nonReentrant {
-        _rollGenesisShare(user);
+    /// @notice This wallet's unclaimed IBCO share, in PSP: fresh green/open
+    ///         segments plus any unclaimed rolled entitlement. What rolls by
+    ///         default when the round dies and what exitParkedShare pays out.
+    function parkedShareOf(address user) external view returns (uint256) {
+        (uint256 fresh, uint256 rolled) = _unclaimedSharesOf(user, predeposits[user]);
+        return fresh + rolled;
     }
 
-    function _rollGenesisShare(address user) private {
-        if (!staker.rollWindowOpen()) revert PredepositClosed();
-        DepositInfo storage dep = predeposits[user];
-        if (dep.claimed) revert PredepositClosed();
-        (uint256 fresh, uint256 rolledPsp) = _unclaimedSharesOf(user, dep);
+    /// @notice Exit the default roll for this wallet's unclaimed IBCO shares
+    ///         (rules v4 opt-out auto-roll): OWNER-ONLY, open from detonation
+    ///         until the successor's launch sweep. The share's PSP redeems
+    ///         fee-free against the flat curve and pays out in mixETH with its
+    ///         accrued fees. Doing nothing rolls it into the successor; no
+    ///         permissionless path can force an exit.
+    function exitParkedShare() external nonReentrant {
+        if (flatTime == 0 || staker.rolledSwept()) revert RollWindowClosed();
+        DepositInfo storage dep = predeposits[msg.sender];
+        (uint256 fresh, uint256 rolledPsp) = _unclaimedSharesOf(msg.sender, dep);
         // Roll-THROUGH: an unclaimed rolled entitlement from the previous
-        // round rides the outgoing roll too — otherwise it would strand in
-        // the genesis lock once the normal claim path is frozen away.
+        // round is part of this wallet's parked share and exits with it.
         uint256 share = fresh + rolledPsp;
         if (share == 0) revert ZeroShare();
         dep.claimed = true;
-        rolledClaimed[user] = true;
-        staker.rollGenesisPSP(user, share);
+        rolledClaimed[msg.sender] = true;
+        staker.exitParkedPSP(msg.sender, share);
+    }
+
+    /// @notice The launch boot including the previous round's idle capital:
+    ///         fresh predeposit + carry bonus + its roll projection (==
+    ///         rolledBootMix once swept). Rolled boot never counts toward
+    ///         PREDEPOSIT_CAP — this is the displayed IBCO total, not the
+    ///         launch trigger.
+    function projectedBoot() external view returns (uint256) {
+        return totalPredepositMixETH + carryBonusMixETH + _prevRoll();
+    }
+
+    /// @notice The green tranche pool including the previous round's idle
+    ///         capital (== greenPoolMix once swept).
+    function greenPoolProjected() external view returns (uint256) {
+        return totalGreenMixETH + _prevRoll();
+    }
+
+    function _prevRoll() private view returns (uint256) {
+        return address(PREV_STAKER) == address(0) ? 0 : PREV_STAKER.projectedRoll();
     }
 
     // ─────────────── Locking (moved to PSPStaker, 2026-08-19) ───────────────
