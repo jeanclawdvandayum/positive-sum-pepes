@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {SineV3Math} from "../src/SineV3Math.sol";
 import {SineV3TestData as SineV3Data} from "./helpers/SineV3TestData.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 
 import {IPoolManager} from "@uniswap/v4-core/src/interfaces/IPoolManager.sol";
 import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
@@ -461,10 +462,9 @@ contract SurvivorReferralCarry is SurvivorGreenlistBase {
         return PSPStaker(r.controller.staker()).primaryOf(who);
     }
 }
-
-/// @title SurvivorAutoRoll — rules v4 auto-roll + the IBCO change-of-mind window
+/// @title SurvivorAutoRoll — rules v4 opt-out auto-roll: idle capital rides the next
+///         round by default; the exit window and its closures
 contract SurvivorAutoRoll is SurvivorGreenlistBase {
-    /// @dev Round 1 with alice and bob in claimed, staked positions.
     function _genesisWithPositions() internal returns (PSPFactory.Round memory r) {
         r = _genesis();
         RoundController c = r.controller;
@@ -478,9 +478,19 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         c.claimPredepositPSP();
     }
 
-    /// @dev The full auto-roll chain: positions rolled post-freeze ride the
-    ///      successor's green tranche; exact pro-rata; survived ledger counts
-    ///      the return on claim.
+    /// @dev Feeds `amt` of real mixETH into the fee accumulator the way the
+    ///      hook does (hook → controller → staker) so fee legs can be pinned
+    ///      without a swap.
+    function _feedFees(PSPFactory.Round memory r, uint256 amt) internal {
+        mixETH.transfer(address(r.hook), amt);
+        vm.prank(address(r.hook));
+        r.controller.addFees(amt);
+    }
+
+    /// @dev The opt-out default: nobody sends a roll transaction. The
+    ///      successor's launch redeems the whole locked PSP and every wallet's
+    ///      share is derived lazily — exact pro-rata, dust-tolerant; the
+    ///      survived ledger counts the return on claim.
     function test_AutoRoll_RidesGreenTranche_ExactShares() public {
         PSPFactory.Round memory r1 = _genesisWithPositions();
         PSPStaker staker1 = r1.controller.staker();
@@ -492,19 +502,21 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         RoundController c2 = r2.controller;
         PSPStaker staker2 = c2.staker();
         assertEq(c2.GREEN_PER_WALLET(), 250e18, "N=2 survivors");
+        assertEq(staker1.rollSuccessor(), address(c2), "birth designated the sweeper");
+        assertTrue(staker1.rollWindowOpen(), "exit window open after the freeze");
 
-        // a keeper rolls BOTH positions (permissionless)
-        vm.prank(rando);
-        staker1.rollPositions(_ids2(aliceId, bobId));
-        uint256 aliceRoll = staker1.rolledMix(alice);
-        uint256 bobRoll = staker1.rolledMix(bob);
-        assertGt(aliceRoll, 0);
-        assertEq(staker1.rolledMixTotal(), aliceRoll + bobRoll);
-        // NFT husks survive unstaked
+        // nobody rolls: positions stay whole, the projection is per-wallet
         assertEq(staker1.ownerOf(aliceId), alice);
         (uint256 aliceAmt,,,,) = staker1.positions(aliceId);
-        assertEq(aliceAmt, 0);
-        assertEq(staker1.rollSuccessor(), address(c2), "birth designated the sweeper");
+        assertGt(aliceAmt, 0);
+        uint256 rollPsp = staker1.totalLocked();
+        uint256 projected = staker1.projectedRoll();
+        assertEq(projected, Math.mulDiv(rollPsp, r1.hook.reserveMixETH(), r1.hook.totalSupplyPSP()));
+        uint256 aliceProj = staker1.rolledEntitlement(alice);
+        uint256 bobProj = staker1.rolledEntitlement(bob);
+        assertEq(aliceProj, Math.mulDiv(staker1.stakedTotalOf(alice), projected, rollPsp), "principal pro-rata");
+        assertEq(bobProj, Math.mulDiv(staker1.stakedTotalOf(bob), projected, rollPsp));
+        assertEq(staker1.rolledEntitlement(rando), 0);
 
         // bob adds a fresh green deposit alongside his roll; carol enters open
         vm.startPrank(bob);
@@ -516,252 +528,316 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         mixETH.approve(address(c2), 10e18);
         c2.predeposit(10e18);
         vm.stopPrank();
-        assertEq(staker1.rolledMixTotal(), aliceRoll + bobRoll, "rolled escrow totals");
+
+        // the displayed IBCO total already counts the idle capital
+        assertEq(c2.projectedBoot(), c2.totalPredepositMixETH() + c2.carryBonusMixETH() + projected);
+        assertEq(c2.greenPoolProjected(), c2.totalGreenMixETH() + projected);
 
         vm.warp(_windowOver(c2));
         vm.prank(rando);
-        c2.launchPooledBuy();
-        assertEq(c2.rolledBootMix(), aliceRoll + bobRoll, "swept exactly the escrow");
-        assertEq(c2.greenPoolMix(), 20e18 + aliceRoll + bobRoll, "green denom = fresh + rolled");
+        c2.launchPooledBuy(); // the sweep IS the roll
+
+        // the sweep redeemed everything — exact pins
+        assertTrue(staker1.rolledSwept());
+        assertFalse(staker1.rollWindowOpen(), "launch closed the exit window");
+        assertEq(staker1.rollPSP(), rollPsp, "swept == totalLocked");
+        assertEq(staker1.rollMix(), projected, "projection == sweep: same R/S, same floor");
+        assertEq(PSPToken(address(r1.token)).balanceOf(address(staker1)), 0, "no PSP left behind");
+        assertEq(c2.rolledBootMix(), staker1.rollMix(), "no fees: swept exactly the redemption");
+        assertEq(c2.greenPoolMix(), 20e18 + staker1.rollMix(), "green denom = fresh + rolled");
+        assertEq(
+            c2.projectedBoot(),
+            c2.totalPredepositMixETH() + c2.carryBonusMixETH() + c2.rolledBootMix(),
+            "projection collapses to the real boot"
+        );
+        assertEq(c2.greenPoolProjected(), c2.greenPoolMix());
+
+        // per-wallet entitlements froze at the projection; whole roll accounted
+        assertEq(staker1.rolledEntitlement(alice), aliceProj);
+        assertEq(staker1.rolledEntitlement(bob), bobProj);
+        assertApproxEqAbs(aliceProj + bobProj, staker1.rollMix(), 3, "dust: position-0 floor remainder");
 
         // rolled wallets claim like any depositor; shares are exact
         vm.prank(alice);
         c2.claimPredepositPSP();
-        uint256 aliceShare = c2.greenPSPSnapshot() * aliceRoll / c2.greenPoolMix();
+        uint256 aliceShare = Math.mulDiv(c2.greenPSPSnapshot(), aliceProj, c2.greenPoolMix());
         assertEq(staker2.stakedTotalOf(alice), aliceShare, "alice: rolled-only green slice");
         assertEq(factory.survivedRounds(alice), 1, "rolled claim counts the return");
+        assertTrue(c2.rolledClaimed(alice));
 
         vm.prank(bob);
         c2.claimPredepositPSP();
-        uint256 bobShare = c2.greenPSPSnapshot() * 20e18 / c2.greenPoolMix()
-            + c2.greenPSPSnapshot() * bobRoll / c2.greenPoolMix();
+        uint256 bobShare = Math.mulDiv(c2.greenPSPSnapshot(), 20e18, c2.greenPoolMix())
+            + Math.mulDiv(c2.greenPSPSnapshot(), bobProj, c2.greenPoolMix());
         assertEq(staker2.stakedTotalOf(bob), bobShare, "bob: fresh green + rolled in one NFT");
         assertEq(factory.survivedRounds(bob), 1, "bumped once for the round despite both paths");
 
-        // the whole green segment is claimable — no orphaned PSP (dust-tolerant:
-        // two floors can sum one wei under the snapshot)
-        assertApproxEqAbs(staker2.stakedTotalOf(alice) + staker2.stakedTotalOf(bob), c2.greenPSPSnapshot(), 2);
+        // the whole green segment is claimable — no orphaned PSP (dust-tolerant)
+        // (the entitlement floors, ≤ 1 wei of mixETH per rider, rescale
+        // through the tranche: PSP snapshot × floor / green pool, plus one
+        // truncation unit per claimed term)
+        uint256 floors = staker1.rollMix() - aliceProj - bobProj;
+        assertLe(
+            c2.greenPSPSnapshot() - staker2.stakedTotalOf(alice) - staker2.stakedTotalOf(bob),
+            Math.mulDiv(c2.greenPSPSnapshot(), floors, c2.greenPoolMix()) + 3
+        );
     }
 
-    /// @dev Parked IBCO shares roll too — permissionlessly for anyone's
-    ///      beneficiary, or by the wallet's own post-freeze claim.
-    function test_ParkedGenesisShare_Rolls_PostFreeze() public {
-        PSPFactory.Round memory r1 = _genesis();
-        RoundController c1 = r1.controller;
-        _genesisClaimer(c1, alice, 10e18); // claims → survivor
-        _genesisClaimer(c1, bob, 9e18); // parks → claims later
-        _genesisClaimer(c1, dave, 8e18); // parks → self-claims post-freeze
-        vm.warp(c1.predepositStartTime() + SG_OPEN_SEC);
-        _launchOwner(c1);
+    /// @dev A position mid-decay at detonation rides the roll whole: the
+    ///      entitlement is principal-based, not weight-based.
+    function test_DecayingPosition_RidesTheRoll() public {
+        PSPFactory.Round memory r1 = _genesisWithPositions();
+        PSPStaker staker1 = r1.controller.staker();
+        uint256 aliceId = staker1.primaryOf(alice);
         vm.prank(alice);
-        c1.claimPredepositPSP();
-
-        _killRound(r1);
-        PSPFactory.Round memory r2 = _rebirth(r1); // freeze inside _rebirth
-        assertEq(c1.staker().survivorCount(), 1, "parked shares never flagged wallets");
-        RoundController c2 = r2.controller;
-
-        // keeper rolls bob's parked share; dave self-claims and routes to roll
-        vm.prank(rando);
-        c1.rollGenesisShare(bob);
-        assertGt(c1.staker().rolledMix(bob), 0, "bob's share escrowed");
-        vm.prank(dave);
-        c1.claimPredepositPSP();
-        assertGt(c1.staker().rolledMix(dave), 0, "post-freeze self-claim rolled");
-        assertEq(c1.staker().primaryOf(dave), 0, "no NFT minted on the roll path");
-
-        vm.warp(_windowOver(c2));
-        vm.prank(rando);
-        c2.launchPooledBuy();
-        vm.prank(bob);
-        c2.claimPredepositPSP();
-        vm.prank(dave);
-        c2.claimPredepositPSP();
-        assertGt(c2.staker().stakedTotalOf(bob), 0);
-        assertGt(c2.staker().stakedTotalOf(dave), 0);
-        // parked rollers get capital but NOT the greenlist (bob never flagged)
-        assertFalse(c1.staker().survivor(bob));
-    }
-
-    /// @dev The roll pays the OWNER's escrow — a stranger rolling your
-    ///      position can never touch the value.
-    function test_RollPaysOwner_NeverCaller() public {
-        PSPFactory.Round memory r1 = _genesisWithPositions();
-        PSPStaker staker1 = r1.controller.staker();
-        uint256 aliceId = staker1.primaryOf(alice);
-        uint256 randoMixBefore = mixETH.balanceOf(rando);
-
-        _killRound(r1);
-        _rebirth(r1);
-        vm.prank(rando);
-        staker1.rollPositions(_ids(aliceId));
-        assertEq(staker1.rolledMix(rando), 0, "caller escrows nothing");
-        assertGt(staker1.rolledMix(alice), 0, "owner escrows everything");
-        assertEq(mixETH.balanceOf(rando), randoMixBefore, "no leak to the caller");
-    }
-
-    /// @dev Rolled capital can bail before the successor launches.
-    function test_Unroll_Refunds_BeforeLaunch() public {
-        PSPFactory.Round memory r1 = _genesisWithPositions();
-        PSPStaker staker1 = r1.controller.staker();
-        uint256 aliceId = staker1.primaryOf(alice);
+        staker1.requestWithdraw(aliceId);
+        assertTrue(staker1.isWithdrawing(aliceId));
 
         _killRound(r1);
         PSPFactory.Round memory r2 = _rebirth(r1);
-        vm.prank(rando);
-        staker1.rollPositions(_ids(aliceId));
-        uint256 escrow = staker1.rolledMix(alice);
-        uint256 mixBefore = mixETH.balanceOf(alice);
-        vm.warp(r2.controller.predepositStartTime() + SG_GREEN_SEC + 1);
-        vm.startPrank(carol);
-        mixETH.approve(address(r2.controller), 5e18);
-        r2.controller.predeposit(5e18);
-        vm.stopPrank();
-
-        vm.prank(alice);
-        staker1.unroll();
-        assertEq(mixETH.balanceOf(alice), mixBefore + escrow, "full escrow back");
-        assertEq(staker1.rolledMix(alice), 0);
-        assertEq(staker1.rolledMixTotal(), 0);
-
         vm.warp(_windowOver(r2.controller));
         vm.prank(rando);
         r2.controller.launchPooledBuy();
-        assertEq(r2.controller.rolledBootMix(), 0, "nothing swept");
-        vm.prank(alice);
-        vm.expectRevert(RoundController.ZeroAmount.selector);
-        r2.controller.claimPredepositPSP();
-    }
-
-    /// @dev The IBCO change-of-mind window: every depositor, green or open,
-    ///      withdraws in full before launch; caps key off current balances;
-    ///      the launch tx is the hard cutoff.
-    function test_WithdrawPredeposit_WindowAndCaps() public {
-        PSPFactory.Round memory r1 = _genesisWithPositions();
-        _killRound(r1);
-        PSPFactory.Round memory r2 = _rebirth(r1);
-        RoundController c2 = r2.controller;
-
-        // green withdrawal: cap breathing room
-        vm.startPrank(alice);
-        mixETH.approve(address(c2), type(uint256).max);
-        c2.predepositGreen(250e18, new bytes32[](0));
-        vm.expectRevert(RoundController.GreenCapExceeded.selector);
-        c2.predepositGreen(1, new bytes32[](0));
-        uint256 mixBefore = mixETH.balanceOf(alice);
-        c2.withdrawPredeposit(100e18);
-        assertEq(mixETH.balanceOf(alice), mixBefore + 100e18, "green withdraw refunds");
-        c2.predepositGreen(100e18, new bytes32[](0)); // re-entry to exactly the cap
-        vm.expectRevert(RoundController.GreenCapExceeded.selector);
-        c2.predepositGreen(1, new bytes32[](0));
-        vm.stopPrank();
-
-        // bob greens during phase 0 for the mixed-withdrawal check below
-        vm.startPrank(bob);
-        mixETH.approve(address(c2), type(uint256).max);
-        c2.predepositGreen(4e18, new bytes32[](0));
-        vm.stopPrank();
-
-        // open withdrawal + full-zero accounting
-        vm.warp(c2.predepositStartTime() + SG_GREEN_SEC + 1);
-        vm.startPrank(carol);
-        mixETH.approve(address(c2), 10e18);
-        c2.predeposit(10e18);
-        c2.withdrawPredeposit(4e18);
-        (uint256 carolMix,,) = c2.predeposits(carol);
-        assertEq(carolMix, 6e18);
-        c2.withdrawPredeposit(6e18);
-        assertGt(c2.totalPredepositMixETH(), 0, "round still funded");
-        vm.expectRevert(RoundController.ExceedsDeposit.selector);
-        c2.withdrawPredeposit(1);
-        vm.stopPrank();
-        assertEq(c2.totalPredepositMixETH(), 254e18, "totals net of withdrawals");
-
-        // mixed wallet: green burned first — bob topped up 5e18 open above,
-        // now withdraws 6e18 (4 green + 2 open)
-        vm.startPrank(bob);
-        c2.predeposit(5e18);
-        c2.withdrawPredeposit(6e18);
-        vm.stopPrank();
-        (uint256 mix, uint256 green,) = c2.predeposits(bob);
-        assertEq(mix, 3e18);
-        assertEq(green, 0, "green leg drained first");
-
-        vm.warp(_windowOver(c2));
-        vm.prank(rando);
-        c2.launchPooledBuy();
-        vm.prank(alice);
-        vm.expectRevert(RoundController.PredepositClosed.selector);
-        c2.withdrawPredeposit(1);
-    }
-
-    /// @dev After the successor launches, the roll train has left: no new
-    ///      rolls, no unrolls — but the graveyard keeps its promises
-    ///      (indefinite withdrawal) and swept wallets claim on the successor.
-    function test_RollTrainLeft_PostSweep() public {
-        PSPFactory.Round memory r1 = _genesis();
-        RoundController c1 = r1.controller;
-        _genesisClaimer(c1, alice, 10e18);
-        _genesisClaimer(c1, carol, 10e18);
-        vm.warp(c1.predepositStartTime() + SG_OPEN_SEC);
-        _launchOwner(c1);
-        vm.prank(alice);
-        c1.claimPredepositPSP();
-        vm.prank(carol);
-        c1.claimPredepositPSP();
-
-        _killRound(r1);
-        PSPFactory.Round memory r2 = _rebirth(r1);
-        PSPStaker staker1 = c1.staker();
-        uint256 aliceId = staker1.primaryOf(alice);
-        uint256 carolId = staker1.primaryOf(carol);
-
-        // alice rolls; carol sleeps on it
-        vm.prank(rando);
-        staker1.rollPositions(_ids(aliceId));
-
-        vm.warp(_windowOver(r2.controller));
-        vm.prank(rando);
-        r2.controller.launchPooledBuy(); // sweep flips rolledSwept
-
-        vm.prank(rando);
-        vm.expectRevert(PSPStaker.RollWindowClosed.selector);
-        staker1.rollPositions(_ids(carolId));
-        vm.prank(alice);
-        vm.expectRevert(PSPStaker.RollWindowClosed.selector);
-        staker1.unroll();
-
-        // carol missed the train: her position is still a normal graveyard
-        // position — withdrawal (and redemption) stay open forever
-        vm.prank(carol);
-        staker1.withdraw(carolId);
-        assertGt(PSPToken(address(r1.token)).balanceOf(carol), 0);
-
-        // alice's swept escrow claims on the successor
+        assertEq(
+            staker1.rolledEntitlement(alice),
+            Math.mulDiv(staker1.stakedTotalOf(alice), staker1.rollMix(), staker1.rollPSP())
+        );
         vm.prank(alice);
         r2.controller.claimPredepositPSP();
         assertGt(r2.controller.staker().stakedTotalOf(alice), 0);
     }
 
-    /// @dev Round 1 (no previous staker) reports zero rolled boot and its
-    ///      launch never touches the roll machinery.
+    /// @dev Parked IBCO shares ride the roll by default; the only exit is the
+    ///      owner's exitParkedShare() — open from detonation to the
+    ///      successor's launch — paying mixETH (principal fee-free + accrued
+    ///      fees). Position 0's fees ride the roll and compound the boot.
+    function test_ParkedGenesisShare_RollsByDefault_ExitPaysOwner() public {
+        PSPFactory.Round memory r1 = _genesis();
+        RoundController c1 = r1.controller;
+        PSPStaker staker1 = c1.staker();
+        _genesisClaimer(c1, alice, 10e18); // claims → survivor
+        _genesisClaimer(c1, bob, 9e18); // parks → rolls by default
+        _genesisClaimer(c1, carol, 7e18); // parks → exits after the freeze
+        _genesisClaimer(c1, dave, 8e18); // parks → exits before the freeze
+        vm.warp(c1.predepositStartTime() + SG_OPEN_SEC);
+        _launchOwner(c1);
+        vm.prank(alice);
+        c1.claimPredepositPSP();
+        _feedFees(r1, 3e18);
+
+        _killRound(r1);
+        assertEq(c1.parkedShareOf(alice), 0, "a claimed share is not parked");
+        assertGt(c1.parkedShareOf(bob), 0);
+        assertGt(c1.parkedShareOf(carol), 0);
+        assertGt(c1.parkedShareOf(dave), 0);
+        assertGt(staker1.rolledEntitlement(bob), 0, "a parked share projects into the roll");
+        assertEq(
+            staker1.rolledEntitlement(bob),
+            Math.mulDiv(c1.parkedShareOf(bob), staker1.projectedRoll(), staker1.totalLocked())
+        );
+
+        // the exit door opens at detonation: dave leaves before the freeze
+        uint256 daveMix = mixETH.balanceOf(dave);
+        uint256 daveShare = c1.parkedShareOf(dave);
+        vm.expectEmit(true, true, false, false, address(staker1));
+        emit PSPStaker.ParkedExited(dave, daveShare, 0);
+        vm.prank(dave);
+        c1.exitParkedShare();
+        assertGt(mixETH.balanceOf(dave), daveMix, "principal + fees out in mixETH");
+        assertEq(c1.parkedShareOf(dave), 0);
+        assertEq(staker1.rolledEntitlement(dave), 0, "exited capital leaves the roll");
+
+        PSPFactory.Round memory r2 = _rebirth(r1); // freeze inside _rebirth
+        assertEq(staker1.survivorCount(), 1, "parked shares never flagged wallets");
+        RoundController c2 = r2.controller;
+
+        // post-freeze the old claim path is gone: roll by default, exit explicitly
+        vm.prank(bob);
+        vm.expectRevert(RoundController.RolledByDefault.selector);
+        c1.claimPredepositPSP();
+        assertEq(staker1.primaryOf(bob), 0, "no NFT minted for a parked share");
+
+        // carol exits after the freeze; nobody can do it for her
+        vm.prank(rando);
+        vm.expectRevert(RoundController.ZeroShare.selector);
+        c1.exitParkedShare();
+        vm.prank(rando);
+        uint256 carolShare = c1.parkedShareOf(carol);
+        vm.expectRevert(PSPStaker.NotController.selector);
+        staker1.exitParkedPSP(carol, carolShare);
+        uint256 carolMix = mixETH.balanceOf(carol);
+        vm.prank(carol);
+        c1.exitParkedShare();
+        assertGt(mixETH.balanceOf(carol), carolMix);
+        assertEq(c1.parkedShareOf(carol), 0);
+        vm.prank(carol);
+        vm.expectRevert(RoundController.ZeroShare.selector);
+        c1.exitParkedShare();
+
+        // position 0's live accrued fees + the orphaned dust ride the sweep
+        uint256 genesisFees = staker1.pendingFeesOf(0) + staker1.pendingFeesMixETH();
+        assertGt(genesisFees, 0, "fees accrued on the locked positions");
+        vm.warp(_windowOver(c2));
+        vm.prank(rando);
+        c2.launchPooledBuy();
+        assertEq(c2.rolledBootMix(), staker1.rollMix() + genesisFees, "redemption + genesis fees");
+        assertEq(staker1.accruedFees(0), 0);
+        assertEq(staker1.pendingFeesMixETH(), 0);
+
+        // the default riders claim on the successor; the exiter has nothing there
+        vm.prank(bob);
+        c2.claimPredepositPSP();
+        assertGt(c2.staker().stakedTotalOf(bob), 0);
+        vm.prank(dave);
+        vm.expectRevert(RoundController.ZeroAmount.selector);
+        c2.claimPredepositPSP();
+        // parked rollers get capital but NOT the greenlist (bob never flagged)
+        assertFalse(staker1.survivor(bob));
+    }
+
+    /// @dev A position can still leave before the successor launches:
+    ///      withdraw pays PSP (flat = instant), the PSP sells fee-free on
+    ///      the curve, and what left is not rolled. Greenlist membership is
+    ///      untouched after the freeze.
+    function test_WithdrawBeforeLaunch_LeavesTheRoll() public {
+        PSPFactory.Round memory r1 = _genesisWithPositions();
+        PSPStaker staker1 = r1.controller.staker();
+        uint256 aliceId = staker1.primaryOf(alice);
+        uint256 bobRoll;
+
+        _killRound(r1);
+        PSPFactory.Round memory r2 = _rebirth(r1);
+        RoundController c2 = r2.controller;
+
+        uint256 aliceStake = staker1.stakedTotalOf(alice);
+        vm.prank(alice);
+        staker1.withdraw(aliceId);
+        assertEq(staker1.stakedTotalOf(alice), 0);
+        assertEq(PSPToken(address(r1.token)).balanceOf(alice), aliceStake);
+        assertEq(staker1.rolledEntitlement(alice), 0, "withdrawn capital is not rolled");
+        assertTrue(staker1.survivor(alice), "post-freeze exit keeps the greenlist");
+        assertEq(staker1.survivorCount(), 2);
+
+        vm.prank(alice);
+        PSPToken(address(r1.token)).approve(address(r1.hook), aliceStake);
+        uint256 mixBefore = mixETH.balanceOf(alice);
+        vm.prank(alice);
+        r1.hook.redeemBacking(aliceStake);
+        assertGt(mixETH.balanceOf(alice), mixBefore, "fee-free flat sell");
+
+        vm.warp(_windowOver(c2));
+        vm.prank(rando);
+        c2.launchPooledBuy();
+
+        // only bob's position rode the roll: he is (up to position-0 dust) the denominator
+        assertApproxEqAbs(staker1.rollPSP(), staker1.stakedTotalOf(bob), 3);
+        bobRoll = staker1.rolledEntitlement(bob);
+        assertApproxEqAbs(bobRoll, staker1.rollMix(), 3, "sole roller gets the whole redemption");
+        assertEq(c2.rolledBootMix(), staker1.rollMix() + 0);
+        vm.prank(alice);
+        vm.expectRevert(RoundController.ZeroAmount.selector);
+        c2.claimPredepositPSP();
+    }
+
+    /// @dev After the successor launches the roll train has left: withdraw,
+    ///      withdrawFor and exitParkedShare all close; NFT husks keep their
+    ///      fees claimable, their entitlement moves with a transfer, and swept
+    ///      wallets claim on the successor.
+    function test_RollTrainLeft_PostSweep() public {
+        PSPFactory.Round memory r1 = _genesis();
+        RoundController c1 = r1.controller;
+        PSPStaker staker1 = c1.staker();
+        _genesisClaimer(c1, alice, 10e18);
+        _genesisClaimer(c1, carol, 10e18);
+        _genesisClaimer(c1, dave, 10e18); // parks
+        vm.warp(c1.predepositStartTime() + SG_OPEN_SEC);
+        _launchOwner(c1);
+        vm.prank(alice);
+        c1.claimPredepositPSP();
+        vm.prank(carol);
+        c1.claimPredepositPSP();
+        _feedFees(r1, 2e18);
+
+        _killRound(r1);
+        PSPFactory.Round memory r2 = _rebirth(r1);
+        RoundController c2 = r2.controller;
+        uint256 aliceId = staker1.primaryOf(alice);
+        uint256 carolId = staker1.primaryOf(carol);
+
+        vm.warp(_windowOver(c2));
+        vm.prank(rando);
+        c2.launchPooledBuy(); // the sweep
+        assertTrue(staker1.rolledSwept());
+        assertFalse(staker1.rollWindowOpen());
+
+        // every exit is closed
+        vm.prank(carol);
+        vm.expectRevert(PSPStaker.RolledAway.selector);
+        staker1.withdraw(carolId);
+        vm.prank(alice);
+        vm.expectRevert(PSPStaker.RolledAway.selector);
+        staker1.withdrawFor(aliceId);
+        vm.prank(dave);
+        vm.expectRevert(RoundController.RollWindowClosed.selector);
+        c1.exitParkedShare();
+        vm.prank(dave);
+        vm.expectRevert(RoundController.RolledByDefault.selector);
+        c1.claimPredepositPSP();
+        vm.prank(rando);
+        vm.expectRevert(PSPStaker.NotRollSuccessor.selector);
+        staker1.sweepRolledMix();
+        vm.prank(address(c2));
+        vm.expectRevert(PSPStaker.RollWindowClosed.selector);
+        staker1.sweepRolledMix();
+
+        // the entitlement follows the NFT
+        uint256 carolEnt = staker1.rolledEntitlement(carol);
+        assertGt(carolEnt, 0);
+        vm.prank(carol);
+        staker1.transferFrom(carol, rando, carolId);
+        assertEq(staker1.rolledEntitlement(rando), carolEnt);
+        assertEq(staker1.rolledEntitlement(carol), 0);
+
+        // husks keep their fees
+        uint256 aliceMix = mixETH.balanceOf(alice);
+        vm.prank(alice);
+        staker1.claimFees(aliceId);
+        assertGt(mixETH.balanceOf(alice), aliceMix, "NFT fees still claimable after the sweep");
+
+        // swept wallets claim on the successor — the NFT's new owner included
+        vm.prank(alice);
+        c2.claimPredepositPSP();
+        assertGt(c2.staker().stakedTotalOf(alice), 0);
+        vm.prank(rando);
+        c2.claimPredepositPSP();
+        assertGt(c2.staker().stakedTotalOf(rando), 0, "the entitlement followed the NFT");
+    }
+
+    /// @dev Round 1 (no previous staker) reports zero roll and its launch
+    ///      never touches the roll machinery; the projections reduce to the
+    ///      plain boot.
     function test_GenesisRound_NoRollMachinery() public {
         PSPFactory.Round memory r1 = _genesis();
-        assertEq(address(r1.controller.PREV_STAKER()), address(0), "genesis has no prev staker");
-        _genesisClaimer(r1.controller, alice, 10e18);
-        vm.warp(r1.controller.predepositStartTime() + SG_OPEN_SEC);
-        _launchOwner(r1.controller);
-        assertEq(r1.controller.rolledBootMix(), 0);
+        RoundController c1 = r1.controller;
+        assertEq(address(c1.PREV_STAKER()), address(0), "genesis has no prev staker");
+        _genesisClaimer(c1, alice, 10e18);
+        assertEq(c1.projectedBoot(), c1.totalPredepositMixETH() + c1.carryBonusMixETH());
+        assertEq(c1.greenPoolProjected(), c1.greenPoolMix());
+        vm.warp(c1.predepositStartTime() + SG_OPEN_SEC);
+        _launchOwner(c1);
+        assertEq(c1.rolledBootMix(), 0);
+        assertEq(c1.projectedBoot(), c1.totalPredepositMixETH() + c1.carryBonusMixETH());
         vm.prank(alice);
-        r1.controller.claimPredepositPSP();
-        assertGt(r1.controller.staker().stakedTotalOf(alice), 0);
+        c1.claimPredepositPSP();
+        assertGt(c1.staker().stakedTotalOf(alice), 0);
     }
 }
 
 contract SurvivorAutoRollThrough is SurvivorGreenlistBase {
-    /// @dev An entitlement rolled 1→2 but never claimed on round 2 rides the
-    ///      2→3 roll instead of stranding in round 2's genesis lock once its
-    ///      claim path freezes away. The wallet keeps compounding capital but
+    /// @dev Capital rolled 1→2 but never claimed on round 2 rides the 2→3
+    ///      roll by default instead of stranding in round 2's genesis lock.
+    ///      Doing nothing consumes no flag; the round-3 claim consumes the
+    ///      entitlement exactly once. The wallet keeps compounding capital but
     ///      (never having held a round-2 NFT) is not on round 3's greenlist.
     function test_RollThrough_UnclaimedEntitlement_Compounds() public {
         PSPFactory.Round memory r1 = _genesis();
@@ -777,36 +853,38 @@ contract SurvivorAutoRollThrough is SurvivorGreenlistBase {
         PSPFactory.Round memory r2 = _rebirth(r1);
         RoundController c2 = r2.controller;
 
-        vm.prank(rando);
-        staker1.rollPositions(_ids(staker1.primaryOf(alice)));
-        uint256 x = staker1.rolledMix(alice);
-
         // round 2 runs on rolled boot alone; alice never deposits, never claims
         vm.warp(_windowOver(c2));
         vm.prank(rando);
         c2.launchPooledBuy();
-        assertEq(c2.rolledBootMix(), x);
+        assertEq(c2.rolledBootMix(), staker1.rollMix());
+        assertGt(c2.parkedShareOf(alice), 0, "her round-2 entitlement parks in the genesis lock");
+        assertFalse(c2.rolledClaimed(alice), "doing nothing consumes nothing");
 
         _killRound(r2);
         PSPFactory.Round memory r3 = _rebirth(r2);
         RoundController c3 = r3.controller;
         PSPStaker staker2 = c2.staker();
         assertFalse(staker2.survivor(alice), "no round-2 NFT: not greenlisted for round 3");
+        assertGt(staker2.rolledEntitlement(alice), 0, "the roll-through projects from the parked share");
 
-        // the roll-THROUGH: her unclaimed round-2 entitlement rolls to round 3
-        vm.prank(rando);
-        c2.rollGenesisShare(alice);
-        uint256 y = staker2.rolledMix(alice);
-        assertGt(y, 0, "entitlement rolled through, not stranded");
-        assertTrue(c2.rolledClaimed(alice), "entitlement consumed exactly once");
-
+        // the roll-THROUGH: her unclaimed round-2 entitlement rides the 2→3 sweep
         vm.warp(_windowOver(c3));
         vm.prank(rando);
         c3.launchPooledBuy();
-        assertEq(c3.rolledBootMix(), y, "round 3 swept the roll-through");
+        assertTrue(staker2.rolledSwept());
+        uint256 y = staker2.rolledEntitlement(alice);
+        assertGt(y, 0, "entitlement rolled through, not stranded");
+        assertApproxEqAbs(y, staker2.rollMix(), 3, "sole rider: the whole redemption");
+        assertEq(c3.rolledBootMix(), staker2.rollMix(), "round 3 swept the roll-through");
+
         vm.prank(alice);
         c3.claimPredepositPSP();
         assertGt(c3.staker().stakedTotalOf(alice), 0, "compounded into a round-3 position");
         assertEq(factory.survivedRounds(alice), 1, "first bump lands on the round-3 claim");
+        assertTrue(c3.rolledClaimed(alice), "entitlement consumed exactly once");
+        vm.prank(alice);
+        vm.expectRevert(RoundController.PredepositClosed.selector); // claimed, nothing rolled
+        c3.claimPredepositPSP();
     }
 }

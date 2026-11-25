@@ -554,6 +554,11 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         mixETH.transfer(address(factory), 1000e18);
         PSPFactory.Round memory r2 = _detonate(r1);
         assertEq(r2.controller.totalPredepositMixETH(), 1000e18, "carry seeded at birth");
+        // rules v4 opt-out: alice's parked share would ride round 2's green
+        // tranche by default; she exits so this pin isolates the carry
+        vm.prank(alice);
+        r1.controller.exitParkedShare();
+        assertEq(r1.controller.parkedShareOf(alice), 0, "exited capital is out of the roll");
         (,,,, bool capReached,, bool launchable,,,,) = r2.controller.predepositState();
         assertTrue(capReached, "carry counts toward the cap");
         assertFalse(r2.controller.predepositClosed());
@@ -561,6 +566,7 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
 
         vm.prank(rando);
         r2.controller.launchPooledBuy();
+        assertEq(r2.controller.rolledBootMix(), 0, "nothing rode: no green boot from round 1");
         assertEq(r2.controller.greenPSPSnapshot(), 0, "carry is not a green deposit");
         assertEq(
             r2.controller.openPSPSnapshot(),

@@ -410,6 +410,11 @@ contract RealV4LifecycleTest is RealV4Base {
     function test_LocalV4_DonationCannotPoisonNextLaunch() public {
         vm.warp(hook.detonationAt());
         controller.detonate{gas: 1_000_000}();
+        // rules v4 opt-out: bob's parked green share would ride round 2 by
+        // default and widen its boot; he exits so this pin isolates the carry
+        vm.prank(bob);
+        controller.exitParkedShare();
+        assertEq(controller.parkedShareOf(bob), 0);
         mixETH.transfer(address(factory), 50_000e18);
         vm.warp(controller.cooldownEnd());
         PSPStaker(controller.stakerAddress()).freezeSurvivors();
@@ -427,6 +432,7 @@ contract RealV4LifecycleTest is RealV4Base {
         next.launchPooledBuy(); // non-owner, window still open — cap reached
         assertEq(uint256(factory.getRound(2).hook.mode()), 1);
         assertEq(mixETH.balanceOf(address(factory)), 0);
+        assertEq(next.rolledBootMix(), 0, "exited capital rides nothing");
         (uint256 boot, uint256 lam, uint256 target,) = factory.getRound(2).hook.sineV3();
         assertEq(boot, 45_000e18);        // 90% of the 50k carry rounds forward
         assertEq(lam, 9_550e18);          // lambda scales: sqrt(45000/450) = 10

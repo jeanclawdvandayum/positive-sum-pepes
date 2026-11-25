@@ -60,6 +60,8 @@ contract TicketRulesV3Test is RealV4Base {
         ];
         RoundController ctl = controller;
         CurveHook h = hook; // round 1: the harness's 100-mix launch anchors the table
+        address[] memory riders = new address[](1);
+        riders[0] = bob; // the harness's green boot is unclaimed: parked, and would ride
         for (uint256 i; i < gross.length; ++i) {
             assertEq(h.MIN_BUY_INPUT(), spot[i], "minimum equals one spot at launch");
             assertEq(h.ticketPrice(), spot[i]);
@@ -69,6 +71,7 @@ contract TicketRulesV3Test is RealV4Base {
             vm.warp(h.detonationAt());
             vm.prank(address(this));
             ctl.detonate{gas: 2_000_000}();
+            _exitParked(ctl, riders);
             vm.warp(ctl.cooldownEnd());
             PSPStaker(ctl.stakerAddress()).freezeSurvivors();
             factory.reserveSpawn(factory.currentRoundId());
@@ -87,11 +90,16 @@ contract TicketRulesV3Test is RealV4Base {
             _enterOpenPhase(next.controller);
             mixETH.approve(address(next.controller), type(uint256).max);
             uint256 wallets = publicLeg / 10e18;
+            riders = new address[](wallets + (publicLeg - wallets * 10e18 > 0 ? 1 : 0));
             for (uint256 w; w < wallets; ++w) {
-                next.controller.predepositFor(makeAddr(string.concat("tr-", vm.toString(i), "-", vm.toString(w))), 10e18);
+                riders[w] = makeAddr(string.concat("tr-", vm.toString(i), "-", vm.toString(w)));
+                next.controller.predepositFor(riders[w], 10e18);
             }
             uint256 tail = publicLeg - wallets * 10e18;
-            if (tail > 0) next.controller.predepositFor(makeAddr(string.concat("tr-tail-", vm.toString(i))), tail);
+            if (tail > 0) {
+                riders[wallets] = makeAddr(string.concat("tr-tail-", vm.toString(i)));
+                next.controller.predepositFor(riders[wallets], tail);
+            }
             uint256 carryLeg = size - publicLeg;
             if (carryLeg > 0) {
                 mixETH.transfer(address(factory), carryLeg);
@@ -102,6 +110,7 @@ contract TicketRulesV3Test is RealV4Base {
             }
             vm.prank(address(factory));
             next.controller.launchPooledBuy();
+            _assertNothingRode(ctl, next.controller);
             ctl = next.controller;
             h = next.hook;
         }
@@ -236,6 +245,9 @@ contract TicketRulesV3Test is RealV4Base {
         vm.warp(hook.detonationAt());
         vm.prank(address(this));
         controller.detonate{gas: 2_000_000}();
+        address[] memory riders = new address[](1);
+        riders[0] = bob;
+        _exitParked(controller, riders);
         vm.warp(controller.cooldownEnd());
         PSPStaker(controller.stakerAddress()).freezeSurvivors();
         factory.reserveSpawn(factory.currentRoundId());
@@ -246,10 +258,39 @@ contract TicketRulesV3Test is RealV4Base {
         next.controller.predeposit(0.01e18);
         vm.prank(address(factory));
         next.controller.launchPooledBuy();
+        _assertNothingRode(controller, next.controller);
         controller = next.controller;
         hook = next.hook;
         pspToken = next.token;
         _refreshKey();
+    }
+
+    /// @dev rules v4 opt-out auto-roll: unclaimed shares would ride into the
+    ///      successor and widen its boot; every rider exits so each launch is
+    ///      exactly the IBCO size under test.
+    function _exitParked(RoundController ctl, address[] memory riders) private {
+        for (uint256 r; r < riders.length; ++r) {
+            vm.prank(riders[r]);
+            ctl.exitParkedShare();
+            assertEq(ctl.parkedShareOf(riders[r]), 0);
+        }
+    }
+
+    /// @dev the post-launch twin: no principal rode. Exits redeem exact
+    ///      shares, but the genesis lock keeps wei-level rounding dust from
+    ///      per-wallet floors and curve claim rounding (seen: 13,336 wei on a
+    ///      250-mix round with 25 riders) — that dust plus the dying genesis
+    ///      position's fees ride; neither is capital. Any real rider would be
+    /// >= 1e14 wei (a 10-mix share), so the bound has six orders of slack.
+    function _assertNothingRode(RoundController dying, RoundController next) private view {
+        assertTrue(
+            PSPStaker(dying.stakerAddress()).rollPSP() < 1e9,
+            string.concat(
+                "nothing rode: each launch is exactly the size under test (rollPSP=",
+                vm.toString(PSPStaker(dying.stakerAddress()).rollPSP()),
+                ")"
+            )
+        );
     }
 
     function _refreshKey() private {

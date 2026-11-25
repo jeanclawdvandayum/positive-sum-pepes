@@ -423,6 +423,11 @@ contract FableBreakAttempts is RealV4Base {
     function test_B7_EmptySuccessorIsRecoverableByAnyone() public {
         vm.warp(hook.detonationAt());
         controller.detonate();
+        // rules v4 opt-out: a parked share would ride in and make the
+        // "empty" successor launchable on its own; bob exits to keep it empty
+        vm.prank(bob);
+        controller.exitParkedShare();
+        assertEq(controller.parkedShareOf(bob), 0);
         _birthSuccessor(); // rules v4: detonate only marks; the chain births
         PSPFactory.Round memory r2 = factory.getRound(2);
         RoundController c2 = r2.controller;
@@ -440,6 +445,7 @@ contract FableBreakAttempts is RealV4Base {
         vm.stopPrank();
         skip(c2.OPEN_DURATION() + 1);
         c2.launchPooledBuy();
+        assertEq(c2.rolledBootMix(), 0, "empty successor: nothing rode in");
         assertEq(uint8(r2.hook.mode()), uint8(CurveHook.Mode.Active));
     }
 

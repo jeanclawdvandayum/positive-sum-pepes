@@ -210,6 +210,10 @@ contract FableAuditPoC is RealV4Base {
         // fresh tiny round: detonate round 1, spawn round 2, seed 0.05 mixETH
         skip(hook.detWindow() + 1);
         controller.detonate();
+        // rules v4 opt-out: bob's parked share would ride into the tiny round
+        // and lift its spot above the dust guard; he exits first
+        vm.prank(bob);
+        controller.exitParkedShare();
         _birthSuccessor(); // rules v4: detonate only marks; the chain births
         PSPFactory.Round memory r2 = factory.getRound(2);
         _enterOpenPhase(r2.controller); // carol: open phase only
@@ -219,6 +223,7 @@ contract FableAuditPoC is RealV4Base {
         vm.stopPrank();
         skip(r2.controller.OPEN_DURATION() + 1);
         r2.controller.launchPooledBuy();
+        assertEq(r2.controller.rolledBootMix(), 0, "nothing rode into the tiny round");
         CurveHook h = r2.hook;
         PoolKey memory key = _keyFor(address(r2.token), h);
         uint256 tp = h.ticketPrice();

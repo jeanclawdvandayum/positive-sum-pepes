@@ -23,6 +23,11 @@ contract SineV3InverseLifecycleTest is RealV4Base {
             factory.birthStep();
         }
         PSPFactory.Round memory next = factory.getRound(factory.currentRoundId());
+        // rules v4 opt-out: bob's parked round-1 share would ride this launch
+        // and drown the tiny boot under review; he exits before it
+        vm.prank(bob);
+        controller.exitParkedShare();
+        assertEq(controller.parkedShareOf(bob), 0);
         controller = next.controller;
         pspToken = next.token;
         hook = next.hook;
@@ -41,6 +46,7 @@ contract SineV3InverseLifecycleTest is RealV4Base {
         controller.predeposit(grossDeposit);
         vm.prank(address(factory));
         controller.launchPooledBuy();
+        assertEq(controller.rolledBootMix(), 0, "nothing rode into the tiny launch");
         assertEq(hook.reserveMixETH(), 1e12);
 
         uint256 grossBuy = 3_151_339_221_488_046_750;

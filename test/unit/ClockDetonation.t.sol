@@ -476,6 +476,9 @@ contract ClockDetonation is CBase {
 ///         Same harness, same CBase, behavior unchanged.
 contract ClockDetonationBoom is CBase {
     TicketSwapper tSwapper;
+    // scratch slot for test_Redemption_Frozen_*: that test rides via-IR's
+    // stack ceiling, the one value that must survive the launch goes to storage
+    uint256 private sSweepFees;
 
     function setUp() public virtual override {
         super.setUp();
@@ -651,8 +654,6 @@ contract ClockDetonationBoom is CBase {
         // ── the successor trades FOR REAL: predeposit + launch + volume ──
         PSPFactory.Round memory r2 = factory.getRound(2);
         RoundController c2 = r2.controller;
-        CurveHook hook2 = r2.hook;
-        PSPToken psp2 = r2.token;
 
         // rules v3: round 2 opens with a GREEN window for round-1 holders —
         // alice bought on the curve so she rides it rootlessly; bob waits
@@ -669,18 +670,43 @@ contract ClockDetonationBoom is CBase {
         // early launch (210 < the 1000 pooled cap, window still open) is
         // owner-only — the factory owns the spawned controller. rando would
         // revert.
+        // (storage scratch: this test rides via-IR's stack ceiling, the one
+        // value that must survive the launch does not get a stack slot)
+        {
+            PSPStaker st = PSPStaker(controller1.stakerAddress());
+            sSweepFees = st.pendingFeesOf(0) + st.pendingFeesMixETH();
+        }
         vm.prank(address(factory));
         c2.launchPooledBuy();
+
+        // the launch sweep IS the rules-v4 roll (opt-out, 2026-11-24): the
+        // dying round's locked PSP redeemed against its frozen curve, exactly
+        // rollPSP / rollMix plus position 0's fees — and nothing else moved
+        // (cheatcode asserts, no messages: forge-std's string messages inline
+        // event encoders, and this function is at via-IR's stack ceiling —
+        // order: swept, reserve moved by rollMix only, supply retired by
+        // rollPSP only, rolled boot == rollMix + position-0 fees)
+        {
+            PSPStaker st = PSPStaker(controller1.stakerAddress());
+            vm.assertTrue(st.rolledSwept());
+            uint256 moved = st.rollMix();
+            uint256 retired = st.rollPSP();
+            vm.assertEq(hook1.reserveMixETH(), R - moved);
+            vm.assertEq(hook1.totalSupplyPSP(), S - retired);
+            vm.assertEq(c2.rolledBootMix(), moved + sSweepFees);
+            R -= moved;
+            S -= retired;
+        }
 
         // real buy into round 2 (sized to also cap its fresh clock)
         mixETH.transfer(rando, 100e18);
         vm.startPrank(rando);
         mixETH.approve(address(tSwapper), 100e18);
-        tSwapper.buy(_key2(hook2, psp2), 100e18, rando, rando);
+        tSwapper.buy(_key2(r2.hook, r2.token), 100e18, rando, rando);
         vm.stopPrank();
-        assertGt(hook2.reserveMixETH(), 0, "round 2 has real volume");
+        assertGt(r2.hook.reserveMixETH(), 0, "round 2 has real volume");
 
-        // round 1's backing is untouched by any of it
+        // round 1's backing is untouched by round 2's trades
         assertEq(hook1.reserveMixETH(), R, "dead reserve frozen");
         assertEq(hook1.totalSupplyPSP(), S, "dead supply frozen");
 
