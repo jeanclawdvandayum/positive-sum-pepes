@@ -6,15 +6,20 @@ const sender = '0x0000000000000000000000000000000000000011'
 const factory = '0x0000000000000000000000000000000000000022'
 const hash = `0x${'ab'.repeat(32)}`
 
-test('deployment runner defaults to a local rehearsal with the current uncapped testnet profile', () => {
+test('deployment runner defaults to a local rehearsal with the rules-v4 testnet profile', () => {
   const opt = options([], {})
   assert.equal(opt.broadcast, false)
   assert.equal(opt.settings.PSP_WALLET_CAP_MIX, '0')
-  assert.equal(opt.settings.PSP_PREDEPOSIT_SEC, '259200')
+  assert.equal(opt.settings.PSP_GREEN_SEC, '86400')
+  assert.equal(opt.settings.PSP_OPEN_SEC, '86400')
+  assert.equal(opt.settings.PSP_COOLDOWN_SEC, '86400')
   assert.equal(opt.settings.PSP_VEST_SEC, '2419200')
   assert.equal(opt.settings.PSP_DET_SEC, '248660')
   assert.equal(opt.settings.PSP_SINE_PL, '75000000000000')
   assert.equal(Object.keys(opt.settings).filter(key => key.startsWith('PSP_SINE_')).length, 1)
+  assert.equal('PSP_PREDEPOSIT_SEC' in opt.settings, false)
+  assert.equal(opt.greenCsv, false)
+  assert.equal(options([], { PSP_GREEN_CSV: '0x0000000000000000000000000000000000000001' }).greenCsv, true)
 })
 
 test('live deployment needs an explicit keystore and sender and refuses private-key CLI input', () => {
@@ -28,10 +33,15 @@ test('live deployment needs an explicit keystore and sender and refuses private-
 
 test('invalid timing and narrowed sine inputs fail before connecting or writing', () => {
   for (const env of [
-    { PSP_VEST_SEC: '7' }, { PSP_VEST_SEC: '0' }, { PSP_DET_SEC: '0' },
-    { PSP_PREDEPOSIT_SEC: (2n ** 64n).toString() }, { PSP_SINE_AMPBPS: '16787216' },
-    { PSP_WALLET_CAP_MIX: '-1' }, { PSP_SINE_P0: '1e13' },
+    { PSP_VEST_SEC: '7' }, { PSP_VEST_SEC: '0' }, { PSP_DET_SEC: '0' }, { PSP_GREEN_SEC: '0' },
+    { PSP_OPEN_SEC: '59' }, { PSP_COOLDOWN_SEC: '59' },
+    { PSP_PREDEPOSIT_SEC: '259200' }, { PSP_PREDEPOSIT_SEC: (2n ** 64n).toString() },
+    { PSP_GREEN_SEC: (2n ** 64n).toString() }, { PSP_OPEN_SEC: (2n ** 64n).toString() }, { PSP_COOLDOWN_SEC: (2n ** 64n).toString() },
+    { PSP_SINE_AMPBPS: '16787216' }, { PSP_WALLET_CAP_MIX: '-1' }, { PSP_SINE_P0: '1e13' },
   ]) assert.throws(() => options([], env))
+  assert.throws(() => options([], { PSP_PREDEPOSIT_SEC: '3600' }), /PSP_PREDEPOSIT_SEC is retired under predeposit rules v3/)
+  assert.equal(options([], { PSP_COOLDOWN_SEC: '0' }).settings.PSP_COOLDOWN_SEC, '0')
+  assert.equal(options([], { PSP_OPEN_SEC: '60', PSP_GREEN_SEC: '3600', PSP_COOLDOWN_SEC: '60' }).settings.PSP_OPEN_SEC, '60')
   assert.equal(options([], { PSP_WALLET_CAP_MIX: '10' }).settings.PSP_WALLET_CAP_MIX, '10')
 })
 

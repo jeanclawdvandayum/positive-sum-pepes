@@ -66,16 +66,20 @@ export async function readSineDeploymentState(read, factory, hook) {
     params: { launchPrice }, curve: { active, boot, wavelength, target, genesisSupply, helper, dataShards } }
 }
 
-export async function discoverRegistryInitCode({ artifact, readOracle }) {
+export async function discoverInitCodeOracle({ artifact, getter = 'registryInitOracle', label = 'registry', readOracle }) {
   if (!Array.isArray(artifact.abi)) throw Error('Missing ControllerDeployer ABI')
-  const getter = artifact.abi.find(item => item.type === 'function' && item.name === 'registryInitOracle')
-  if (!getter) return undefined
-  if (getter.inputs?.length !== 0 || getter.outputs?.length !== 1 || getter.outputs[0].type !== 'address') {
-    throw Error('Unsupported registryInitOracle getter')
+  const entry = artifact.abi.find(item => item.type === 'function' && item.name === getter)
+  if (!entry) return undefined
+  if (entry.inputs?.length !== 0 || entry.outputs?.length !== 1 || entry.outputs[0].type !== 'address') {
+    throw Error(`Unsupported ${getter} getter`)
   }
   const address = await readOracle()
-  if (!isAddress(address || '') || /^0x0{40}$/i.test(address)) throw Error('Invalid registry creation-code helper address')
+  if (!isAddress(address || '') || /^0x0{40}$/i.test(address)) throw Error(`Invalid ${label} creation-code helper address`)
   return address
+}
+
+export async function discoverRegistryInitCode({ artifact, readOracle }) {
+  return discoverInitCodeOracle({ artifact, getter: 'registryInitOracle', label: 'registry', readOracle })
 }
 
 export function releaseContext({ rpcUrl, chainId, clientVersion, rehearsalRequested, sourceDirty }) {
@@ -129,21 +133,30 @@ export function verifyFactoryCreation({ factory, receipt, canonicalBlockHash, sn
 
 export function assertTimingProfile(timings) {
   const version = timings.PREDEPOSIT_RULES_VERSION
-  if (version !== 1n && version !== 2n) throw Error('Unsupported predeposit rules version')
-  const current = version === 2n
+  if (version !== 1n && version !== 2n && version !== 4n) throw Error('Unsupported predeposit rules version')
+  const current = version !== 1n
+  const v4 = version === 4n
   const packed = timings.packed
   const mask = (1n << 64n) - 1n
-  const predeposit = packed === 0n ? (current ? 3n : 7n) * 86400n : packed & mask
+  // slot [0] is the green window from rules v3 on (the old predeposit window)
+  const green = packed === 0n ? (v4 ? 1n : current ? 3n : 7n) * 86400n : packed & mask
   const vest = packed === 0n ? (current ? 28n : 42n) * 86400n : (packed >> 64n) & mask
   const clock = ((packed >> 128n) & mask) || (current ? 248660n : 72n * 3600n)
   const walletCap = ((packed >> 192n) & mask) * 10n ** 18n
-  if (timings.PREDEPOSIT_DURATION !== predeposit || timings.VEST_DURATION !== vest ||
+
+  if ((v4 ? timings.GREEN_DURATION : timings.PREDEPOSIT_DURATION) !== green || timings.VEST_DURATION !== vest ||
       timings.detWindow !== clock || timings.PREDEPOSIT_CAP_PER_WALLET !== walletCap ||
       timings.PREDEPOSIT_CAP !== 1000n * 10n ** 18n || timings.epochSize !== vest / 6n) {
     throw Error('Deployed timing/cap getters do not match the four-field factory timing profile')
   }
+  if (v4) {
+    if (packed !== 0n && (timings.OPEN_DURATION !== timings.factoryOpenWindowSec ||
+        timings.COOLDOWN_DURATION !== timings.factoryCooldownWindowSec)) {
+      throw Error('Deployed open/cooldown windows do not match the factory knobs')
+    }
+    if (timings.OPEN_DURATION === 0n) throw Error('Deployed open window is zero')
+  }
 }
-
 export function renderFrontendEnv(manifest, rehearsalRpc) {
   if (manifest.chainId !== BASE_SEPOLIA_ID || !manifest.deployment) {
     throw Error('Frontend export requires Base Sepolia and a verified factory creation receipt')

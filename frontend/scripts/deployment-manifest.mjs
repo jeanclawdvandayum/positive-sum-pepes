@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createPublicClient, http, isAddress, keccak256, parseAbi } from 'viem'
 import { factoryAbi, controllerAbi, hookAbi, stakerAbi } from '../src/lib/abi.ts'
-import { BASE_SEPOLIA_POOL_MANAGER, releaseContext, assertRuntimeMatches, verifyFactoryCreation, assertTimingProfile, renderFrontendEnv, discoverRegistryInitCode, readSineDeploymentState, assertSineDataMatches } from './deployment-manifest-lib.mjs'
+import { BASE_SEPOLIA_POOL_MANAGER, releaseContext, assertRuntimeMatches, verifyFactoryCreation, assertTimingProfile, renderFrontendEnv, discoverRegistryInitCode, discoverInitCodeOracle, readSineDeploymentState, assertSineDataMatches } from './deployment-manifest-lib.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const addressGetter = name => parseAbi([`function ${name}() view returns(address)`])
@@ -79,6 +79,15 @@ async function main() {
     readOracle: () => read(addresses.controllerDeployer, addressGetter('registryInitOracle'), 'registryInitOracle'),
   })
   if (registryInitCode) addresses.registryInitCode = registryInitCode
+  const controllerInitCode = await discoverInitCodeOracle({
+    artifact: loadArtifact('ControllerDeployer'), getter: 'controllerInitOracle', label: 'controller',
+    readOracle: () => read(addresses.controllerDeployer, addressGetter('controllerInitOracle'), 'controllerInitOracle'),
+  })
+  if (controllerInitCode) {
+    addresses.controllerInitCode = controllerInitCode
+    addresses.controllerCodeFirst = await read(controllerInitCode, addressGetter('first'), 'first')
+    addresses.controllerCodeSecond = await read(controllerInitCode, addressGetter('second'), 'second')
+  }
   addresses.artData = await read(addresses.descriptor, addressGetter('artData'), 'artData')
   const artVersion = await read(addresses.descriptor, uintGetter('ART_VERSION'), 'ART_VERSION')
   // Each on-chain art release pairs its descriptor contract with its source
@@ -100,7 +109,7 @@ async function main() {
   // executable bytes and metadata distinguish fresh source from legacy APIs
   // with unchanged version numbers (including block-hash genesis art).
   const artifacts = {}
-  const runtimeContracts = { sineV3Math: 'SineV3Math', factory: 'PSPFactory', token: 'PSPToken', controller: 'RoundController', hook: 'CurveHook', staker: 'PSPStaker', registry: 'PSPReferralRegistry', mix: 'SepoliaMixETH', descriptor: artRelease.contract, hookDeployer: 'HookDeployer', controllerDeployer: 'ControllerDeployer', stakerDeployer: 'StakerDeployer', tokenDeployer: 'TokenDeployer', hookInitCode: 'HookInitCode', registryInitCode: 'ReferralRegistryInitCode', zapIn: 'PSPZapIn', zapOut: 'PSPZapOut', faucet: 'MixETHFaucet', reinvestor: 'PSPReinvestor' }
+  const runtimeContracts = { sineV3Math: 'SineV3Math', factory: 'PSPFactory', token: 'PSPToken', controller: 'RoundController', hook: 'CurveHook', staker: 'PSPStaker', registry: 'PSPReferralRegistry', mix: 'SepoliaMixETH', descriptor: artRelease.contract, hookDeployer: 'HookDeployer', controllerDeployer: 'ControllerDeployer', stakerDeployer: 'StakerDeployer', tokenDeployer: 'TokenDeployer', hookInitCode: 'HookInitCode', registryInitCode: 'ReferralRegistryInitCode', controllerInitCode: 'ControllerInitCode', zapIn: 'PSPZapIn', zapOut: 'PSPZapOut', faucet: 'MixETHFaucet', reinvestor: 'PSPReinvestor' }
   for (const [key, contract] of Object.entries(runtimeContracts)) {
     if (!addresses[key]) continue
     const artifact = loadArtifact(contract, contract === 'TokenDeployer' ? 'ControllerDeployer' : contract)
@@ -122,6 +131,14 @@ async function main() {
   if (shards.some(code => !code.startsWith('0x00'))) throw Error('Hook code shard is not STOP-prefixed')
   const storedCreationCode = '0x' + shards.map(code => code.slice(4)).join('')
   if (storedCreationCode.toLowerCase() !== loadArtifact('CurveHook').bytecode.object.toLowerCase()) throw Error('On-chain hook creation code differs from the release artifact')
+  let controllerCreationCodeMatchesArtifact = false
+  if (addresses.controllerInitCode) {
+    const controllerShards = [codes.controllerCodeFirst, codes.controllerCodeSecond]
+    if (controllerShards.some(code => !code.startsWith('0x00'))) throw Error('Controller code shard is not STOP-prefixed')
+    const storedControllerCode = '0x' + controllerShards.map(code => code.slice(4)).join('')
+    if (storedControllerCode.toLowerCase() !== loadArtifact('RoundController').bytecode.object.toLowerCase()) throw Error('On-chain controller creation code differs from the release artifact')
+    controllerCreationCodeMatchesArtifact = true
+  }
 
   const wiring = {}
   async function wire(role, getter, expected) {
@@ -136,6 +153,7 @@ async function main() {
     ['registry', 'staker', staker],
   ]) await wire(role, getter, expected)
   if (addresses.registryInitCode) await wire('controllerDeployer', 'registryInitOracle', addresses.registryInitCode)
+  if (addresses.controllerInitCode) await wire('controllerDeployer', 'controllerInitOracle', addresses.controllerInitCode)
   if (addresses.sineV3Math) await wire('hook', 'sineV3Table', addresses.sineV3Math)
   const deployerCutTo = await read(factory, addressGetter('deployerCutTo'), 'deployerCutTo')
   await wire('hook', 'deployerCutTo', deployerCutTo)
@@ -153,7 +171,10 @@ async function main() {
   const features = { SINE_RULES_VERSION: sine.sineVersion, TICKET_RULES_VERSION: sine.ticketVersion }
   for (const [role, getter] of [['controller', 'PREDEPOSIT_RULES_VERSION'], ['controller', 'PREDEPOSIT_ART_VERSION'], ['registry', 'PURCHASE_REFERRAL_VERSION'], ['registry', 'REFERRAL_REWARDS_VERSION'], ['staker', 'NFT_INTERFACE_VERSION'], ['staker', 'PEPE_DNA_VERSION'], ...(addresses.reinvestor ? [['reinvestor', 'ATTRIBUTION_VERSION']] : [])]) {
     const version = await read(addresses[role], uintGetter(getter), getter)
-    if (version !== (getter === 'PEPE_DNA_VERSION' ? artVersion : ['PREDEPOSIT_RULES_VERSION', 'PREDEPOSIT_ART_VERSION'].includes(getter) ? 2n : 1n)) throw Error(`Unsupported ${getter}`)
+    // Rules v4 (survivor greenlist + opt-out auto-roll) is the release profile;
+    // everything else keeps its version since the last verified deployment.
+    const expected = { PEPE_DNA_VERSION: artVersion, PREDEPOSIT_RULES_VERSION: 4n, PREDEPOSIT_ART_VERSION: 2n }[getter] ?? 1n
+    if (version !== expected) throw Error(`Unsupported ${getter}`)
     features[getter] = version
   }
   const supportsAbi = parseAbi(['function supportsInterface(bytes4) view returns(bool)'])
@@ -168,7 +189,15 @@ async function main() {
   await read(staker, stakerAbi, 'dnaOf', [0n])
   if (await read(staker, stakerAbi, 'isPepeAvailable', [0n])) throw Error('Zero chosen NFT ID is unexpectedly available')
   const timings = { PREDEPOSIT_RULES_VERSION: features.PREDEPOSIT_RULES_VERSION }
-  for (const name of ['PREDEPOSIT_DURATION', 'VEST_DURATION', 'PREDEPOSIT_CAP_PER_WALLET', 'PREDEPOSIT_CAP', 'predepositStartTime']) timings[name] = await read(controller, uintGetter(name), name)
+  const v4 = features.PREDEPOSIT_RULES_VERSION === 4n
+  for (const name of [v4 ? 'GREEN_DURATION' : 'PREDEPOSIT_DURATION', 'VEST_DURATION', 'PREDEPOSIT_CAP_PER_WALLET', 'PREDEPOSIT_CAP', 'predepositStartTime']) {
+    timings[name] = await read(controller, uintGetter(name), name)
+  }
+  if (v4) {
+    for (const name of ['OPEN_DURATION', 'COOLDOWN_DURATION', 'OPEN_PER_WALLET', 'GREEN_PER_WALLET']) timings[name] = await read(controller, uintGetter(name), name)
+    timings.factoryOpenWindowSec = await read(factory, uintGetter('openWindowSec'), 'openWindowSec')
+    timings.factoryCooldownWindowSec = await read(factory, uintGetter('cooldownWindowSec'), 'cooldownWindowSec')
+  }
   timings.detWindow = await read(hook, uintGetter('detWindow'), 'detWindow')
   timings.packed = await read(factory, uintGetter('roundTimings'), 'roundTimings')
   timings.epochSize = await read(staker, uintGetter('epochSize'), 'epochSize')
@@ -189,7 +218,7 @@ async function main() {
   // Detect a reorganization while collecting reads at the pinned block.
   const finalBlock = await checked('snapshot recheck', () => client.getBlock({ blockNumber: block.number }))
   if (finalBlock.hash !== block.hash) throw Error('Snapshot block changed during inspection; retry')
-  const manifest = { schema: sine.sineVersion === 3n ? 4 : 3, chainId, block: block.number, blockHash: block.hash, revision, sourceDirty, rehearsal, owner, deployerCutTo, addresses, codeHashes, artifacts, hookCreationCodeMatchesArtifact: true, deployment, round: { roundId, name, symbol, destroyed, mode }, params, ...(curve ? { curve } : {}), timings, rules: { minimumBuy, ticketPrice, potBalance, minimumPredeposit: 1n, timePerUnit, feeBps }, features, wiring, sourceVerification: 'Runtime matches local artifacts except immutable slots; see companion explorer verification record' }
+  const manifest = { schema: v4 ? 5 : sine.sineVersion === 3n ? 4 : 3, chainId, block: block.number, blockHash: block.hash, revision, sourceDirty, rehearsal, owner, deployerCutTo, addresses, codeHashes, artifacts, hookCreationCodeMatchesArtifact: true, ...(addresses.controllerInitCode ? { controllerCreationCodeMatchesArtifact } : {}), deployment, round: { roundId, name, symbol, destroyed, mode }, params, ...(curve ? { curve } : {}), timings, rules: { minimumBuy, ticketPrice, potBalance, minimumPredeposit: 1n, timePerUnit, feeBps }, features, wiring, sourceVerification: 'Runtime matches local artifacts except immutable slots; see companion explorer verification record' }
   const frontendEnv = frontendOutput ? renderFrontendEnv(manifest, rehearsalRpc) : undefined
   for (const target of [output, frontendOutput].filter(Boolean)) fs.mkdirSync(path.dirname(target), { recursive: true })
   fs.writeFileSync(output, JSON.stringify(manifest, (_, value) => typeof value === 'bigint' ? value.toString() : value, 2) + '\n', { flag: 'wx' })

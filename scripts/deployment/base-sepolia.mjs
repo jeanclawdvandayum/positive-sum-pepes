@@ -14,7 +14,8 @@ export const POOL_MANAGER = '0x05E73354cFDd6745C338b50BcFDfA3Aa6fA03408'
 const ANVIL_SENDER = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const defaults = {
-  PSP_PREDEPOSIT_SEC: '259200', PSP_VEST_SEC: '2419200', PSP_DET_SEC: '248660', PSP_WALLET_CAP_MIX: '0',
+  PSP_GREEN_SEC: '86400', PSP_OPEN_SEC: '86400', PSP_COOLDOWN_SEC: '86400',
+  PSP_VEST_SEC: '2419200', PSP_DET_SEC: '248660', PSP_WALLET_CAP_MIX: '0',
   PSP_SINE_PL: '75000000000000',
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -46,16 +47,19 @@ export function options(argv, env = process.env) {
   for (const key of ['PSP_SINE_P0', 'PSP_SINE_PREK', 'PSP_SINE_PTARGET', 'PSP_SINE_TARGET_RESERVE', 'PSP_SINE_AMPBPS']) {
     if (env[key]) throw Error(`${key} is retired under sine rules v3. Use PSP_SINE_PL for the launch price.`)
   }
+  if (env.PSP_PREDEPOSIT_SEC) throw Error('PSP_PREDEPOSIT_SEC is retired under predeposit rules v3. Use PSP_GREEN_SEC for the green window.')
   const settings = {}
   for (const [key, fallback] of Object.entries(defaults)) {
     const raw = env[key] || fallback
     if (!/^\d+$/.test(raw)) throw Error(`${key} must be an unsigned integer`)
     settings[key] = BigInt(raw).toString()
   }
-  for (const key of ['PSP_PREDEPOSIT_SEC', 'PSP_VEST_SEC', 'PSP_DET_SEC', 'PSP_WALLET_CAP_MIX']) {
+  for (const key of ['PSP_GREEN_SEC', 'PSP_OPEN_SEC', 'PSP_COOLDOWN_SEC', 'PSP_VEST_SEC', 'PSP_DET_SEC', 'PSP_WALLET_CAP_MIX']) {
     if (BigInt(settings[key]) >= 2n ** 64n) throw Error(`${key} exceeds its 64-bit timing field`)
   }
-  if (BigInt(settings.PSP_PREDEPOSIT_SEC) === 0n || BigInt(settings.PSP_DET_SEC) === 0n) throw Error('Use explicit positive testnet windows')
+  if (BigInt(settings.PSP_GREEN_SEC) === 0n || BigInt(settings.PSP_DET_SEC) === 0n) throw Error('Use explicit positive testnet windows')
+  if (BigInt(settings.PSP_OPEN_SEC) < 60n) throw Error('PSP_OPEN_SEC must be at least 60 seconds (factory WindowTooShort floor)')
+  if (BigInt(settings.PSP_COOLDOWN_SEC) !== 0n && BigInt(settings.PSP_COOLDOWN_SEC) < 60n) throw Error('PSP_COOLDOWN_SEC must be 0 (no cooldown) or at least 60 seconds')
   if (BigInt(settings.PSP_VEST_SEC) < 6n || BigInt(settings.PSP_VEST_SEC) % 6n) throw Error('Vest duration must be positive and divisible by six')
   if (BigInt(settings.PSP_SINE_PL) < 1_000_000_000n || BigInt(settings.PSP_SINE_PL) > 10n ** 18n) {
     throw Error('PSP_SINE_PL must be between 1000000000 and 1000000000000000000 wei per PSP')
@@ -64,7 +68,7 @@ export function options(argv, env = process.env) {
     if (!isAddress(env.PSP_DEPLOYER_CUT_TO) || /^0x0+$/.test(env.PSP_DEPLOYER_CUT_TO)) throw Error('Invalid PSP_DEPLOYER_CUT_TO')
     settings.PSP_DEPLOYER_CUT_TO = env.PSP_DEPLOYER_CUT_TO
   }
-  return { ...result, settings }
+  return { ...result, settings, greenCsv: Boolean(env.PSP_GREEN_CSV) }
 }
 
 export async function checkNetwork(client, { local = false } = {}) {
@@ -121,7 +125,7 @@ function run(command, args, { env, log, interactive = false } = {}) {
 
 async function main() {
   if (process.argv.includes('--help')) {
-    console.log('Usage: node scripts/deployment/base-sepolia.mjs [--dry-run] [--out DIRECTORY]\n       node scripts/deployment/base-sepolia.mjs --broadcast --account KEYSTORE --sender ADDRESS [--verify] [--out DIRECTORY]\nBASE_SEPOLIA_RPC_URL and PSP timing/sine env overrides are optional. Dry-run creates an isolated local fork. Live frontend env is never changed.')
+    console.log('Usage: node scripts/deployment/base-sepolia.mjs [--dry-run] [--out DIRECTORY]\n       node scripts/deployment/base-sepolia.mjs --broadcast --account KEYSTORE --sender ADDRESS [--verify] [--out DIRECTORY]\nBASE_SEPOLIA_RPC_URL and PSP timing/sine env overrides are optional. Rules v4 windows: PSP_GREEN_SEC / PSP_OPEN_SEC /\nPSP_COOLDOWN_SEC (0 = none) / PSP_VEST_SEC / PSP_DET_SEC / PSP_WALLET_CAP_MIX, launch price PSP_SINE_PL, optional PSP_GREEN_CSV.\nDry-run creates an isolated local fork. Live frontend env is never changed.')
     return
   }
   const opt = options(process.argv.slice(2))
@@ -146,6 +150,7 @@ async function main() {
   const upstream = await checkNetwork(clientFor(opt.rpc))
   writeJson(path.join(directory, 'plan.json'), { rehearsal: !opt.broadcast, revision, sourceDirty: dirty,
     chainId: CHAIN_ID, poolManager: POOL_MANAGER, fork: upstream, settings: opt.settings,
+    round1Greenlist: opt.greenCsv ? 'PSP_GREEN_CSV root' : 'none (whole window open)',
     signer: opt.broadcast ? opt.sender : ANVIL_SENDER, nameRegistry: 'separate Ethereum rollout; disabled in generated UI env' })
   console.log(`${opt.broadcast ? 'Live Base Sepolia deployment' : 'Local Base Sepolia rehearsal'}: ${directory}`)
   let anvil

@@ -268,9 +268,9 @@ contract BaseSepoliaReleaseTest is Test {
         assertTrue(address(nextRegistry) != address(c.registry));
         assertEq(nextRegistry.traderRefNftOf(address(this)), 0, "fresh round clears wallet attribution");
         // round 2 is a rebirth: its green window covers the frozen round-1
-        // holder map (curve buyers + the staker; genesis claims park PSP
-        // in the staker, so c.b is NOT a holder) — wait the green window
-        // out, then deposit in the open phase like every non-member.
+        // survivor map (c.a transferred its NFT back to itself and c.b
+        // claimed a genesis share, so both are survivors) — wait the green
+        // window out, then deposit in the open phase like every non-member.
         skip(next.controller.GREEN_DURATION());
         vm.startPrank(c.b);
         c.mix.approve(address(next.controller), _releaseOpenDeposit(next.controller));
@@ -287,13 +287,6 @@ contract BaseSepoliaReleaseTest is Test {
         nextRegistry.buyWithMix(_poolKey(c.mix, next), 0.005e18, 1, block.timestamp, nextIdB);
         assertEq(nextRegistry.traderRefNftOf(address(this)), nextIdB, "next round can bind afresh");
         assertEq(c.registry.traderRefNftOf(address(this)), c.idB, "old round entry stays immutable");
-    }
-
-    /// @dev The OLD deployed (rules-v2) round's per-wallet budget — v2 had
-    /// no open-phase cap, only the optional packed wallet slot.
-    function _releaseDeposit(RoundController controller) internal view returns (uint256) {
-        uint256 cap = controller.PREDEPOSIT_CAP_PER_WALLET();
-        return cap == 0 || cap > 50e18 ? 50e18 : cap;
     }
 
     function _releaseDelay(CurveHook hook) internal view returns (uint256) {
@@ -313,7 +306,7 @@ contract BaseSepoliaReleaseTest is Test {
         return PoolKey(c0, c1, 0x800000, 60, r.hook);
     }
 
-    function test_DeployedReleaseTwoRoundsAndOldExits() public {
+    function test_DeployedReleaseTwoRoundsAutoRollAndOldExits() public {
         if (!vm.envOr("PSP_RELEASE_TESTNET", false)) { vm.skip(true); return; }
         assertEq(block.chainid, 84532, "testnet only");
         PSPFactory factory = PSPFactory(vm.envAddress("PSP_FACTORY"));
@@ -327,20 +320,30 @@ contract BaseSepoliaReleaseTest is Test {
         address b = makeAddr("release-bob");
         assertEq(r.hook.MIN_BUY_INPUT(), 0.005e18);
         assertEq(r.hook.TIME_PER_UNIT(), 69);
+        assertEq(r.controller.PREDEPOSIT_RULES_VERSION(), 4, "rules-v4 release");
         assertEq(address(reinvestor.staker()), address(staker));
+        assertFalse(staker.survivorsFrozen(), "pristine round 1");
 
+        // Round 1 is born without a csv: no green phase, the whole window is
+        // open at OPEN_PER_WALLET per wallet. This wallet parks its share.
+        assertEq(r.controller.GREEN_PER_WALLET(), 0);
+        uint256 deposit = _releaseOpenDeposit(r.controller);
         IFreeMix(address(mix)).mint(a, 50e18);
         IFreeMix(address(mix)).mint(b, 50e18);
         IFreeMix(address(mix)).mint(address(this), 100e18);
         vm.startPrank(a);
-        mix.approve(address(r.controller), _releaseDeposit(r.controller));
-        r.controller.predeposit(_releaseDeposit(r.controller));
+        mix.approve(address(r.controller), deposit);
+        r.controller.predeposit(deposit);
         vm.stopPrank();
         vm.startPrank(b);
-        mix.approve(address(r.controller), _releaseDeposit(r.controller));
-        r.controller.predeposit(_releaseDeposit(r.controller));
+        mix.approve(address(r.controller), deposit);
+        vm.expectRevert(RoundController.WalletCapExceeded.selector);
+        r.controller.predeposit(deposit + 1);
+        r.controller.predeposit(deposit);
         vm.stopPrank();
-        skip(vm.envOr("PSP_PREDEPOSIT_SEC", uint256(259200))); // v2 round: env-pinned window
+        mix.approve(address(r.controller), deposit);
+        r.controller.predeposit(deposit);
+        skip(r.controller.GREEN_DURATION() + r.controller.OPEN_DURATION());
         r.controller.launchPooledBuy();
         vm.prank(a); r.controller.claimPredepositPSP();
         uint256 idA = staker.primaryOf(a);
@@ -348,11 +351,16 @@ contract BaseSepoliaReleaseTest is Test {
         if(c0 > c1) (c0,c1)=(c1,c0);
         PoolKey memory key = PoolKey(c0,c1,0x800000,60,r.hook);
         mix.approve(address(zapIn), type(uint256).max);
+        // Rules-v3 pot pricing: tickets are priced from the whole pot
+        // sampled before the purchase (ceil(pot / 10,000)), whole tickets only.
+        uint256 price = r.hook.ticketPrice();
+        assertEq(price, (r.hook.potBalance() + 9999) / 10000);
+        assertGt(price, 0);
         uint256 bought = zapIn.buyWithMix(key, 2e18, r.hook.getBuyOutput(2e18), block.timestamp);
+        assertEq(r.hook.ticketCount(), 2e18 / price, "pot-priced tickets");
         r.token.approve(address(zapOut), bought);
         zapOut.sellToMix(key, bought / 2, 1, block.timestamp);
-        assertEq(r.hook.ticketCount(), 2000, "100-mix pool pots 10 mix; 2-mix buy = 2000 spots at 0.001");
-        assertGt(staker.pendingFeesOf(0), 0, "unclaimed genesis share keeps fees");
+        assertGt(staker.pendingFeesOf(0), 0, "parked genesis share keeps fees");
         vm.prank(b); r.controller.claimPredepositPSP();
         uint256 idB = staker.primaryOf(b);
         vm.prank(a); staker.requestWithdraw(idA);
@@ -365,23 +373,92 @@ contract BaseSepoliaReleaseTest is Test {
         staker.setApprovalForAll(address(reinvestor), true);
         reinvestor.reinvest(idB, key, 1, block.timestamp);
         vm.stopPrank();
+        // one more trade after the reinvest: the husk's later credit is what
+        // must survive the sweep (the reinvest itself swept idB's earlier fees)
+        zapIn.buyWithMix(key, 1e18, 1, block.timestamp);
+        assertGt(staker.pendingFeesOf(idB), 0, "husk-to-be earns after the reinvest");
+
+        // Detonation opens the cooldown: finished exits pay, nothing rolls yet
+        // and the successor cannot be born before the freeze.
         skip(r.hook.detonationAt() - block.timestamp);
         r.controller.detonate{gas: 1_000_000}();
+        assertEq(r.controller.cooldownEnd(), block.timestamp + r.controller.cooldownDuration());
         _withdrawAndAssertFees(staker, mix, a, idA);
+        vm.expectRevert(PSPStaker.CooldownLive.selector);
+        staker.freezeSurvivors();
+        vm.expectRevert(PSPFactory.SurvivorsNotFrozen.selector);
+        factory.reserveSpawn(1);
+        vm.warp(r.controller.cooldownEnd());
+        staker.freezeSurvivors();
+        assertTrue(staker.survivorsFrozen());
+        assertEq(staker.survivorCount(), 1, "alice left; the parked genesis share rides through the sweep, not the map");
+        assertTrue(staker.survivor(b));
+        assertFalse(staker.survivor(a));
+        (uint256 idBAmount,,,,) = staker.positions(idB);
+        (uint256 parked,,,,) = staker.positions(0);
+        assertEq(idBAmount + parked, staker.totalLocked(), "two locked positions ride the roll");
+        uint256 preSweepLocked = staker.totalLocked();
 
         factory.reserveSpawn(1);
         for (uint256 i; i < 3; ++i) factory.birthStep{gas: 12_000_000}();
         assertEq(factory.currentRoundId(), 2);
         PSPFactory.Round memory next = factory.getRound(2);
-        mix.approve(address(next.controller), 0.005e18);
-        next.controller.predeposit(0.005e18);
-        skip(vm.envOr("PSP_PREDEPOSIT_SEC", uint256(259200))); // v2 round: env-pinned window
+        PSPStaker nextStaker = next.controller.staker();
+        assertEq(next.controller.PREDEPOSIT_RULES_VERSION(), 4);
+        assertEq(next.controller.GREEN_PER_WALLET(), 500 ether / staker.survivorCount());
+        assertEq(next.controller.greenPoolProjected(), staker.projectedRoll(), "round 2 opens with only the projected roll");
+        assertEq(next.controller.projectedBoot(), next.controller.greenPoolProjected());
+
+        // Round 2 green phase: the survivor map (frozen round 1) is the
+        // greenlist; a non-member waits for the open phase like everyone else.
+        vm.expectRevert(RoundController.NotGreenlisted.selector);
+        next.controller.predepositGreen(1e18, new bytes32[](0));
+        vm.startPrank(b);
+        mix.approve(address(next.controller), 1e18);
+        next.controller.predepositGreen(1e18, new bytes32[](0));
+        vm.stopPrank();
+        // greenPoolMix is the launch-time snapshot; the live tranche is
+        // totalGreenMixETH until the sweep folds the roll in
+        assertEq(next.controller.totalGreenMixETH(), 1e18);
+        assertEq(next.controller.greenPoolMix(), 0);
+        assertEq(next.controller.greenPoolProjected(), 1e18 + staker.projectedRoll());
+        skip(next.controller.GREEN_DURATION());
+        mix.approve(address(next.controller), _releaseOpenDeposit(next.controller));
+        next.controller.predeposit(_releaseOpenDeposit(next.controller));
+        skip(next.controller.OPEN_DURATION());
+        // the sweep hands over the redemption plus position 0's accrued fees
+        // and the orphaned fee dust (the rolled boot compounds for everyone)
+        uint256 sweepFees = staker.pendingFeesOf(0) + staker.pendingFeesMixETH();
         next.controller.launchPooledBuy();
         assertEq(uint8(next.hook.mode()), uint8(CurveHook.Mode.Active));
         assertEq(next.hook.TIME_PER_UNIT(), 69);
 
-        // The new round is active before the old round's final exits.
-        vm.prank(b); staker.withdraw(idB);
+        // The launch swept round 1's locked PSP: bob's NFT and the parked
+        // genesis share rode into round 2's green tranche pro rata.
+        assertTrue(staker.rolledSwept());
+        assertEq(staker.rollPSP(), preSweepLocked);
+        assertGt(staker.rollMix(), 0);
+        assertEq(next.controller.rolledBootMix(), staker.rollMix() + sweepFees);
+        assertEq(next.controller.greenPoolMix(), 1e18 + staker.rollMix() + sweepFees);
+        assertApproxEqAbs(staker.rolledEntitlement(b), idBAmount * staker.rollMix() / staker.rollPSP(), 1, "pro-rata entitlement");
+        vm.prank(b);
+        vm.expectRevert(PSPStaker.RolledAway.selector);
+        staker.withdraw(idB);
+        vm.expectRevert(RoundController.RollWindowClosed.selector);
+        r.controller.exitParkedShare();
+        vm.prank(b);
+        vm.expectRevert(RoundController.RolledByDefault.selector);
+        r.controller.claimPredepositPSP();
+        vm.prank(b); next.controller.claimPredepositPSP();
+        assertTrue(next.controller.rolledClaimed(b));
+        assertGt(nextStaker.stakedTotalOf(b), 1e18, "fresh green deposit plus the rolled entitlement");
+        assertEq(uint8(next.hook.mode()), uint8(CurveHook.Mode.Active));
+
+        // The new round is active before the old round's final exits: every
+        // loose PSP redeems flat, husks keep their fee claims forever.
+        uint256 feesBefore = mix.balanceOf(b);
+        vm.prank(b); staker.claimFeesTo(idB, b);
+        assertGt(mix.balanceOf(b), feesBefore, "husk keeps fee claims");
         address[3] memory holders = [a,b,address(this)];
         for(uint256 i; i < 3; ++i){
             vm.startPrank(holders[i]);
@@ -391,13 +468,9 @@ contract BaseSepoliaReleaseTest is Test {
             if(r.hook.claimablePot(holders[i]) > 0)r.hook.claimPot();
             vm.stopPrank();
         }
-        // Each public allocation floors its genesis share. Two depositors
-        // can leave at most one PSP wei in the unowned virtual position.
-        (uint256 genesisDust,,,,) = staker.positions(0);
-        assertLe(genesisDust, 1);
-        assertEq(staker.totalLocked(), genesisDust);
-        assertEq(r.token.totalSupply(), genesisDust);
-        if (genesisDust == 0) assertEq(r.hook.reserveMixETH(), 0);
+        assertEq(r.token.totalSupply(), 0, "swept and redeemed PSP all burned");
+        assertLe(r.hook.reserveMixETH(), 3, "nothing but redemption rounding stays in the dead round");
+        assertEq(staker.totalLocked(), staker.rollPSP(), "husks keep their book amounts");
         assertEq(uint8(next.hook.mode()), uint8(CurveHook.Mode.Active));
     }
 }

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import { keccak256 } from 'viem'
 import assert from 'node:assert/strict'
-import { BASE_SEPOLIA_ID, releaseContext, assertRuntimeMatches, verifyFactoryCreation, assertTimingProfile, renderFrontendEnv, discoverRegistryInitCode, readSineDeploymentState, assertSineDataMatches } from '../scripts/deployment-manifest-lib.mjs'
+import { BASE_SEPOLIA_ID, releaseContext, assertRuntimeMatches, verifyFactoryCreation, assertTimingProfile, renderFrontendEnv, discoverRegistryInitCode, discoverInitCodeOracle, readSineDeploymentState, assertSineDataMatches } from '../scripts/deployment-manifest-lib.mjs'
 
 const address = digit => `0x${digit.repeat(40)}`
 const factory = address('1')
@@ -101,6 +101,21 @@ test('legacy deployer artifacts omit the helper without an RPC probe', async () 
   await assert.rejects(discoverRegistryInitCode({ artifact: malformed, readOracle: async () => address('7') }), /Unsupported registryInitOracle/)
 })
 
+test('controller helper discovery needs its own getter and never borrows the registry oracle', async () => {
+  const controllerArtifact = { abi: [{ type: 'function', name: 'controllerInitOracle', inputs: [], outputs: [{ type: 'address' }] }] }
+  let reads = 0
+  const discover = overrides => discoverInitCodeOracle({ artifact: controllerArtifact, getter: 'controllerInitOracle', label: 'controller',
+    readOracle: async () => { ++reads; return address('9') }, ...overrides })
+  assert.equal(await discover(), address('9'))
+  assert.equal(await discoverInitCodeOracle({ artifact: controllerArtifact, readOracle: async () => address('9') }), undefined)
+  for (const result of [undefined, '0x1234', address('0')]) {
+    await assert.rejects(discover({ readOracle: async () => result }), /Invalid controller/)
+  }
+  await assert.rejects(discover({ artifact: { abi: [{ ...controllerArtifact.abi[0], outputs: [{ type: 'bytes' }] }] } }), /Unsupported controllerInitOracle/)
+  assert.equal(await discoverInitCodeOracle({ artifact: oracleArtifact, getter: 'controllerInitOracle', label: 'controller', readOracle: async () => { ++reads; throw Error('probe') } }), undefined)
+  assert.equal(reads, 1)
+})
+
 test('registry helper executable code must match without immutable exclusions', () => {
   const artifact = { deployedBytecode: { object: '0x6000600055', immutableReferences: {} } }
   assert.doesNotThrow(() => assertRuntimeMatches('0x6000600055', artifact, 'registryInitCode'))
@@ -168,6 +183,30 @@ test('version two defaults (1000 mixETH total cap) and short playtest overrides 
     { PREDEPOSIT_CAP: 0n }, { VEST_DURATION: 3628800n }, { detWindow: 15600n }]) {
     assert.throws(() => assertTimingProfile({ ...current, ...change }))
   }
+})
+
+test('rules v4 timings read the green window from slot [0] and pin open/cooldown to the factory knobs', () => {
+  const v4 = {
+    PREDEPOSIT_RULES_VERSION: 4n, packed: 3600n | (3600n << 64n) | (3600n << 128n),
+    GREEN_DURATION: 3600n, OPEN_DURATION: 3600n, COOLDOWN_DURATION: 3600n,
+    factoryOpenWindowSec: 3600n, factoryCooldownWindowSec: 3600n,
+    VEST_DURATION: 3600n, detWindow: 3600n, PREDEPOSIT_CAP_PER_WALLET: 0n,
+    PREDEPOSIT_CAP: 1000n * 10n ** 18n, epochSize: 600n,
+  }
+  assert.doesNotThrow(() => assertTimingProfile(v4))
+  assert.doesNotThrow(() => assertTimingProfile({ ...v4, COOLDOWN_DURATION: 0n, factoryCooldownWindowSec: 0n }))
+  assert.doesNotThrow(() => assertTimingProfile({ ...v4,
+    packed: 900n | (1200n << 64n) | (1800n << 128n) | (25n << 192n), GREEN_DURATION: 900n, VEST_DURATION: 1200n,
+    detWindow: 1800n, PREDEPOSIT_CAP_PER_WALLET: 25n * 10n ** 18n, epochSize: 200n,
+  }))
+  // mainnet profile (packed == 0): 1-day green/open defaults, no factory comparison
+  assert.doesNotThrow(() => assertTimingProfile({ ...v4, packed: 0n, GREEN_DURATION: 86400n, OPEN_DURATION: 86400n,
+    VEST_DURATION: 2419200n, detWindow: 248660n, epochSize: 403200n, factoryOpenWindowSec: 600n, factoryCooldownWindowSec: 600n }))
+  assert.throws(() => assertTimingProfile({ ...v4, PREDEPOSIT_DURATION: 3600n, GREEN_DURATION: undefined }), /four-field/)
+  assert.throws(() => assertTimingProfile({ ...v4, GREEN_DURATION: 1800n }), /four-field/)
+  assert.throws(() => assertTimingProfile({ ...v4, factoryOpenWindowSec: 1800n }), /open\/cooldown/)
+  assert.throws(() => assertTimingProfile({ ...v4, COOLDOWN_DURATION: 0n }), /open\/cooldown/)
+  assert.throws(() => assertTimingProfile({ ...v4, OPEN_DURATION: 0n, factoryOpenWindowSec: 0n }), /open window is zero/)
 })
 
 const manifest = () => ({
