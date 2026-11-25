@@ -89,6 +89,8 @@ export interface AltStakeModel {
   dripStep: 'idle' | 'tx' | 'done'
   error: string | null
   tickerItems: TickerItem[]
+  /** rules v4: set on a dying round once the wallet's survivor flag is read */
+  survivor: { alive: boolean; frozen: boolean; cooldownLeft: number | undefined } | undefined
 }
 
 /// The deposit slip's left pane — the picked candidate's face, rendered from
@@ -244,6 +246,20 @@ export default function AltStakeView({ model }: { model: AltStakeModel }) {
       </header>
 
       <div className="stv-body">
+        {model.survivor && (
+          <section className="stv-survivor" aria-label="survivor status">
+            <span className="micro-label">{model.survivor.frozen ? 'survivor list frozen' : `survivor list freezes in ${fmtCountdown(model.survivor.cooldownLeft ?? 0)}`}</span>
+            <p className="stv-copy">
+              {model.survivor.frozen
+                ? model.survivor.alive
+                  ? `your staked pepes are round ${(model.round.id + 1n).toString()}’s greenlist: their idle capital rides there by default and the greenlist predeposit window is yours. withdrawing before the launch opts the capital out, not the seat.`
+                  : `none of your pepes hold staked principal, so no greenlist seat. round ${(model.round.id + 1n).toString()}’s open window is still yours.`
+                : model.survivor.alive
+                  ? `your staked pepes hold round ${(model.round.id + 1n).toString()}’s greenlist seats. withdrawing a pepe’s PSP before the freeze gives up its seat.`
+                  : `no seat yet. stake PSP, or claim your launch share, before the freeze to make round ${(model.round.id + 1n).toString()}’s greenlist.`}
+            </p>
+          </section>
+        )}
         {genesis}
 
         <section className="stv-overview" aria-label="your staking overview">

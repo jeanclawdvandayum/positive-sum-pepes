@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseAmountToWad, wadToExact } from '../src/lib/format.ts'
 import { MIN_BUY_INPUT } from '../src/lib/gameRules.ts'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco } from "../src/lib/predeposit.ts"
+import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable, trancheCutPct } from "../src/lib/predeposit.ts"
 const cap = 500n * 10n ** 18n
 
 test('499.9999999 stays visibly below 500 and MAX preserves its exact dust remainder', () => {
@@ -143,4 +143,25 @@ test('open-phase MAX prices only open money against the 10-mix cap — green nev
   // balance and the shared round cap still clamp
   assert.equal(openPhaseLimit(mix(4), mix(200), mix(1000), openCap, mix(0), 0n), mix(4))
   assert.equal(openPhaseLimit(mix(1000), mix(998), mix(1000), openCap, mix(0), 0n), mix(2))
+})
+
+test('withdrawPredeposit is offered only on rules v4+ controllers (v3 pooled rounds have no such selector)', () => {
+  assert.equal(predepositWithdrawable(4n), true)
+  assert.equal(predepositWithdrawable(5n), true)
+  assert.equal(predepositWithdrawable(3n), false)
+  assert.equal(predepositWithdrawable(2n), false)
+  assert.equal(predepositWithdrawable(undefined), false)
+  assert.equal(predepositWithdrawable(4), false, 'a plain number is a failed read, not a version')
+})
+
+test('trancheCutPct is a wallet’s cut of ONE window’s claim pool, this commit on both sides', () => {
+  const E = 10n ** 18n
+  // green pool incl. the rolled escrow: 300 deposited + 600 riding; a 100 commit = 100/1000
+  assert.equal(trancheCutPct(0n + 100n * E, 900n * E + 100n * E), 10)
+  // a rider's 600 does not belong to a fresh depositor: 100 of a 900 green pool = 11.111
+  assert.equal(trancheCutPct(100n * E, 900n * E), 11.111)
+  // open window: own deposits only — a 10 commit into a 40 pool = 10/50
+  assert.equal(trancheCutPct(0n + 10n * E, 40n * E + 10n * E), 20)
+  assert.equal(trancheCutPct(0n, 0n), undefined, 'no pool yet')
+  assert.equal(trancheCutPct(150n * E, 100n * E), 100, 'capped at 100')
 })

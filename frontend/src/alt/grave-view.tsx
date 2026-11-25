@@ -14,8 +14,9 @@ import { useAccount } from 'wagmi'
 import { rpcCall } from '../lib/rpc'
 import { erc20Abi, hookAbi, stakerAbi, controllerAbi, graveZapAbi } from '../lib/abi'
 import { ADDRESSES } from '../lib/config'
-import { fmtAmount, fmtPrice, fmtPepeId } from '../lib/format'
+import { fmtAmount, fmtPrice, fmtPepeId, fmtCountdown } from '../lib/format'
 import { rpcBatchCall } from '../lib/rpc'
+import { useNow } from '../phase/PhaseEngine'
 import { readRoundWinners, type RoundWinner } from '../lib/roundWinners'
 import { useWalletPepe } from '../lib/useWalletPepe'
 import { usePepeDna } from '../lib/usePepeDna'
@@ -156,6 +157,15 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
   // RolledAway) — only fees, the pot and wallet PSP are left to exit
   const swept = round.rollSwept === true
   const staked = round.positions.filter(p => p.amount > 0n && !swept)
+  // rules v4 post-detonation clock: cooldown → freezeSurvivors → spawn → sweep.
+  // share→pepe claims close at the freeze; exits at the sweep.
+  const now = useNow()
+  const cooldownLeft = round.exitOpen === true && round.survivorsFrozen === false && round.cooldownEnd !== undefined
+    ? Math.max(0, Number(round.cooldownEnd - BigInt(now))) : undefined
+  const inCooldown = cooldownLeft !== undefined && cooldownLeft > 0
+  const survivorLine = round.survivor === true
+    ? `your staked pepes are on round ${(round.roundId + 1n).toString()}'s greenlist`
+    : round.survivor === false ? `none of your pepes are on round ${(round.roundId + 1n).toString()}'s greenlist` : null
   // withdrawn husks can still hold deferred fees — they cannot ride the zap
   // (withdrawFor reverts on zero principal), so their claim runs first
   const husks = round.positions.filter(p => p.amount === 0n && p.pendingFees > 0n)
@@ -271,16 +281,21 @@ function AltDeadRound({ round, connected }: { round: GraveyardRound; connected: 
         </div>
       </section>
 
-      {round.unclaimedPredeposit && round.exitOpen !== true && !round.rollSwept && (
+      {round.unclaimedPredeposit && round.claimsOpen === true && (
         <button type="button" className="stc-btn grv-banner" disabled={claiming} onClick={async () => {
           setClaiming(true); setRedeemErr(null)
           try { await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'claimPredepositPSP' }, false, hatchFx) }
           catch (e) { setRedeemErr(e instanceof Error ? e.message : 'Predeposit claim failed') }
           finally { setClaiming(false) }
-        }}>{claiming ? 'claiming…' : 'claim your predeposit position, then unlock below'}</button>
+        }}>{claiming ? 'claiming…' : inCooldown ? `claim your predeposit position before the survivor list freezes (${fmtCountdown(cooldownLeft ?? 0)})` : 'claim your predeposit position, then unlock below'}</button>
+      )}
+      {round.unclaimedPredeposit && round.claimsOpen === false && !round.rollSwept && (
+        <p className="grv-hall-note">the survivor list is frozen: your unclaimed pooled-buy share rides round {(round.roundId + 1n).toString()} by default. exit your parked share below to opt out.</p>
       )}
       {round.exitOpen && (
         <div className="grv-exit">
+          {inCooldown && <p className="grv-hall-note">cooldown: the survivor list freezes in <strong className="tabular">{fmtCountdown(cooldownLeft ?? 0)}</strong>.{survivorLine ? ` ${survivorLine}; withdrawing staked PSP before the freeze takes it off.` : ''} exits stay open until round {(round.roundId + 1n).toString()} launches.</p>}
+          {round.survivorsFrozen === true && <p className="grv-hall-note">survivor list frozen. {survivorLine ? `${survivorLine}.` : ''} exits stay open until round {(round.roundId + 1n).toString()} launches.</p>}
           <p className="stv-copy">
             {(round.ridesMix ?? 0n) > 0n ? (
               <>idle capital rides round {(round.roundId + 1n).toString()} by default: about <strong className="tabular">{fmtAmount(round.ridesMix!)} mixETH</strong> of yours (staked PSP plus your unclaimed pooled-buy share) joins the next round's greenlist tranche at launch. {(round.parkedShare ?? 0n) > 0n ? 'withdraw staked PSP below or exit your parked share to opt out.' : 'withdraw staked PSP below to opt out.'}</>

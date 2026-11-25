@@ -7,7 +7,7 @@ import { buildSync } from '../node_modules/esbuild/lib/main.js'
 // script/expanded-art-fixtures.mjs, the Solidity parity fixtures).
 const entry = new URL('../src/lib/pepeRender.ts', import.meta.url).pathname
 const bundled = buildSync({ entryPoints: [entry], bundle: true, write: false, format: 'esm', platform: 'node' }).outputFiles[0].text
-const { renderPepeSvg, decodeDna, DECORATIVE_ART_VERSION } = await import('data:text/javascript;base64,' + Buffer.from(bundled).toString('base64'))
+const { renderPepeSvg, decodeDna, DECORATIVE_ART_VERSION, pepeFaceCount } = await import('data:text/javascript;base64,' + Buffer.from(bundled).toString('base64'))
 
 // 4-bit fields: expr | eyes<<4 | hat<<8 | wear<<12 | item<<16 | skin<<20 | iris<<24 | bg<<28
 const rasta = (11n << 8n) | (10n << 20n) | (11n << 28n) // Rasta Tam + Purp skin + Purple Haze bg
@@ -37,4 +37,11 @@ test('decorative art follows release 3 while old rounds keep their renderer', ()
   assert.ok(!renderPepeSvg(rasta, 2n).includes('#2C9A40'))
   assert.ok(!renderPepeSvg(rasta, 1n).includes('#2C9A40'))
   for (const version of [1n, 2n, 3n]) assert.match(renderPepeSvg(rasta, version), /^<svg[^>]*viewBox="0 0 69 69"/)
+})
+
+test('pepeFaceCount is the product of an art version’s axis counts (what the landing copy prints)', () => {
+  // PepeArt420: 14·11·13·12·14·11·11·13 — the old hardcoded 191,664,000 was never this art
+  assert.equal(pepeFaceCount(DECORATIVE_ART_VERSION), 529_056_528)
+  assert.equal(pepeFaceCount(1n), 100_000_000, 'legacy 10^8')
+  assert.equal(pepeFaceCount(2n), 191_664_000, 'expanded v2 — the number the copy was frozen on')
 })

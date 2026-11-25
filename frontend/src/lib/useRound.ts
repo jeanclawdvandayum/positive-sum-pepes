@@ -60,6 +60,19 @@ export interface RoundInfo {
   /// the sliding sine fee at the live reserve (bips of the trade) — the
   /// "average fee" a trader pays right now. undefined = read failed.
   swapFeeBps: bigint | undefined
+  /// rules-v4 lifecycle lane. undefined on rounds whose contracts predate it,
+  /// before the read matters, or while it is pending:
+  ///   cooldownDuration / cooldownEnd — detonation → freezeSurvivors window
+  ///   survivorsFrozen — the survivor map is snapshotted (claims close)
+  ///   rollSwept — the successor swept this round's idle PSP (exits close)
+  ///   survivorCount — wallets on the next round's greenlist once frozen
+  ///   projectedBoot — the displayed IBCO total incl. rolled idle capital
+  cooldownDuration: bigint | undefined
+  cooldownEnd: bigint | undefined
+  survivorsFrozen: boolean | undefined
+  rollSwept: boolean | undefined
+  survivorCount: bigint | undefined
+  projectedBoot: bigint | undefined
 }
 
 const EMPTY: RoundInfo = {
@@ -77,6 +90,8 @@ const EMPTY: RoundInfo = {
   detWindow: undefined,
   predepositPhase: undefined, greenTotal: undefined, greenPerWallet: undefined, openPerWallet: undefined,
   greenEnd: undefined, openEnd: undefined, predepositDuration: undefined,
+  cooldownDuration: undefined, cooldownEnd: undefined, survivorsFrozen: undefined,
+  rollSwept: undefined, survivorCount: undefined, projectedBoot: undefined,
 }
 
 const F = ADDRESSES.factory as `0x${string}`
@@ -158,6 +173,19 @@ function startRoundLoop() {
       // greenlist-IBCO: phase facts + window ends off the era-aware lane —
       // legacy rounds collapse to a single openEnd off PREDEPOSIT_DURATION.
       const windowEnds = ibcoEnds(pd?.state?.startTime, pd?.facts?.greenSec, pd?.facts?.openSec, pd?.facts?.legacySec, pd?.state?.greenPerWallet)
+      // rules-v4 lifecycle lane: only a dying round (flatTime set) carries the
+      // cooldown / freeze / sweep facts, and the IBCO boot incl. rolled idle
+      // capital only matters before launch. Each read isolated — pre-v4
+      // rounds and a mid-batch transport failure leave the field undefined.
+      const dying = flatTime > 0n
+      const [cooldownDuration, survivorsFrozen, rollSwept, survivorCount, projectedBoot] = await Promise.all([
+        dying ? (rpcCall(rController, controllerAbi, 'cooldownDuration') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
+        dying ? (rpcCall(rStaker, stakerAbi, 'survivorsFrozen') as Promise<boolean>).catch(() => undefined) : Promise.resolve(undefined),
+        dying ? (rpcCall(rStaker, stakerAbi, 'rolledSwept') as Promise<boolean>).catch(() => undefined) : Promise.resolve(undefined),
+        dying ? (rpcCall(rStaker, stakerAbi, 'survivorCount') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
+        Number(mode) === 0 ? (rpcCall(rController, controllerAbi, 'projectedBoot') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
+      ])
+      const cooldownEnd = dying && cooldownDuration !== undefined ? flatTime + cooldownDuration : undefined
       shared = {
         readError: undefined,
         reinvestorReady,
@@ -178,6 +206,7 @@ function startRoundLoop() {
         detonationAt,
         detWindow,
         flatTime,
+        cooldownDuration, cooldownEnd, survivorsFrozen, rollSwept, survivorCount, projectedBoot,
         curve: { p0: cfg[0], zones: zones.map((z) => ({ ...z })) },
       }
       backoffMs = 0

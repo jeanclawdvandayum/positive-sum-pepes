@@ -2,9 +2,10 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { FlipClock, clockText, FaucetDripButton } from './AltCommon'
 import { useNow } from '../phase/PhaseEngine'
-import { renderPepeSvg } from '../lib/pepeRender'
+import { renderPepeSvg, pepeFaceCount } from '../lib/pepeRender'
 import { dnaOfId } from '../components/PepePicker'
 import { fmtAmount, fmtPepeId, wadToExact } from '../lib/format'
+import { trancheCutPct } from '../lib/predeposit'
 import type { PredepositEntry } from '../lib/chainResults'
 import type { PredepositStateView, ControllerFacts } from '../lib/predepositState'
 
@@ -48,6 +49,12 @@ export interface AltIbcoModel {
   /** rules v4 opt-out roll: undefined on rounds whose contracts predate it */
   projectedBoot: bigint | undefined
   myRide: bigint | undefined
+  /** rules v4: green tranche claim denominator incl. the rolled escrow (undefined on v3 or before the read) */
+  greenPool: bigint | undefined
+  /** rules v4 change-of-mind window (withdrawPredeposit) — false on older rounds */
+  canWithdraw: boolean
+  onWithdraw: () => void
+  withdrawStep: 'idle' | 'tx' | 'done'
 }
 
 const POT_BPS = 1000n // 10% of the pool seeds the countdown pot
@@ -70,13 +77,33 @@ export default function AltIbcoView(m: AltIbcoModel) {
   const sharePct = cap > 0n
     ? Math.min(100, Number((ownedIfFilled * 100_000n) / cap) / 1000)
     : 0
+  // rules v3/v4: two tranches, one claim pool each — "your cut" is of the
+  // window you deposit into, with this commit counted on both sides. green
+  // pool = greenPoolProjected (own deposits + rolled escrow = the green claim
+  // denominator at launch); open pool = the open window's own deposits.
+  const myGreen = m.myDep?.greenAmount ?? 0n
+  const myOpen = (m.myDep?.mixETHAmount ?? 0n) - myGreen
+  const openPool = m.state?.greenTotal !== undefined ? m.state.total - m.state.greenTotal : undefined
+  const cut = trancheCutPct
+  const liveGreen = green ? cut(myGreen + m.amountWad, (m.greenPool ?? 0n) + m.amountWad) : myGreen > 0n ? cut(myGreen, m.greenPool ?? 0n) : undefined
+  const greenShare = m.greenPool !== undefined ? liveGreen : undefined
+  const liveOpen = !green && m.phaseNow === 1 ? cut(myOpen + m.amountWad, (openPool ?? 0n) + m.amountWad) : myOpen > 0n ? cut(myOpen, openPool ?? 0n) : undefined
+  const openShare = openPool !== undefined ? liveOpen : undefined
+  const walletCapLine = m.state?.greenPerWallet !== undefined
+    ? green
+      ? `greenlist ${wadToExact(m.state.greenPerWallet)} mix · yours ${wadToExact(myGreen)}`
+      : m.state.openPerWallet !== undefined ? `open ${wadToExact(m.state.openPerWallet)} mix · yours ${wadToExact(myOpen)}` : undefined
+    : undefined
   const potCut = m.amountWad * POT_BPS / 10_000n
   const curveCut = m.amountWad - potCut
   const amt = m.amountWad > 0n ? wadToExact(m.amountWad) : null
+  // rules v3/v4: two tranches, one price each — the greenlist shares the
+  // curve's opening PSP, the open window shares the rest.
+  const tranchePrice = green ? 'same as every greenlisted frog' : 'same as every open-window frog · the greenlist paid less'
   const steps = [
     { done: picked != null, n: '1', t: 'pick a suspect', b: 'the pepe you’ll mint' },
-    { done: m.canSubmit || m.busy, n: '2', t: 'commit mixETH', b: 'before the window closes' },
-    { done: false, n: '3', t: 'claim lePSP', b: 'after launch · same price for all' },
+    { done: m.canSubmit || m.busy, n: '2', t: 'commit mixETH', b: green ? 'greenlist window · refundable until launch' : 'before the window closes · refundable until launch' },
+    { done: false, n: '3', t: 'claim lePSP', b: 'after launch · one price per window' },
   ]
 
   return <div className="alt-ibco">
@@ -126,10 +153,14 @@ export default function AltIbcoView(m: AltIbcoModel) {
           <div className="pool-stat">
             <strong>{!m.connected ? '—' : m.myDep === undefined ? '…' : wadToExact(m.myDep.mixETHAmount)}</strong>
             <span>YOUR PREDEPOSIT</span>
+            {m.canWithdraw && <button type="button" className="pool-withdraw" disabled={m.withdrawStep !== 'idle'} onClick={m.onWithdraw}
+              title="Withdraw your whole predeposit back to mixETH while predeposits are open.">
+              {m.withdrawStep === 'done' ? 'withdrawn ✓' : m.withdrawStep === 'tx' ? 'withdrawing…' : 'withdraw all'}
+            </button>}
           </div>
           <div className="pool-stat">
             <strong>1 price</strong>
-            <span>FOR EVERY FROG</span>
+            <span>PER WINDOW{green ? ' · GREENLIST FIRST' : ''}</span>
           </div>
         </div>
         {m.myRide !== undefined && m.myRide > 0n && (
@@ -163,7 +194,7 @@ export default function AltIbcoView(m: AltIbcoModel) {
           <div className="slip-tile">
             {picked != null
               ? <><span className="slip-face" dangerouslySetInnerHTML={{ __html: renderPepeSvg(dnaOfId(picked), m.dnaVersion) }} />
-                 <div className="slip-tile-cap"><span>suspect #{fmtPepeId(picked)}</span><span className="dim">1 of 191,664,000 faces</span></div>
+                 <div className="slip-tile-cap"><span>suspect #{fmtPepeId(picked)}</span><span className="dim">1 of {pepeFaceCount(m.dnaVersion).toLocaleString('en-US')} faces</span></div>
                  <span className="slip-stamp" aria-hidden="true">BOOKED</span></>
               : <><span className="slip-face empty">?</span>
                  <div className="slip-tile-cap"><span>no suspect</span><span className="dim">pick a face first</span></div></>}
@@ -226,10 +257,14 @@ export default function AltIbcoView(m: AltIbcoModel) {
           <div className="receipt-row fee"><span>→ countdown pot 10%</span><span>{amt ? wadToExact(potCut) : '0.0'}</span></div>
           <div className="receipt-row fee"><span>→ first buy on curve 90%</span><span>{amt ? wadToExact(curveCut) : '0.0'}</span></div>
           <span className="receipt-rule" aria-hidden="true" />
-          <div className="receipt-row"><span>your share if it fills</span><span>{sharePct.toFixed(1)}%</span></div>
-          <div className="receipt-row"><span>price vs. other frogs</span><span>identical</span></div>
+          {greenShare !== undefined && <div className="receipt-row"><span>your cut of the greenlist window</span><span>{greenShare.toFixed(1)}%</span></div>}
+          {openShare !== undefined && <div className="receipt-row"><span>your cut of the open window</span><span>{openShare.toFixed(1)}%</span></div>}
+          {greenShare === undefined && openShare === undefined && <div className="receipt-row"><span>your share if it fills</span><span>{sharePct.toFixed(1)}%</span></div>}
+          {walletCapLine !== undefined && <div className="receipt-row"><span>wallet cap · this window</span><span>{walletCapLine}</span></div>}
+          <div className="receipt-row"><span>price vs. other frogs</span><span>{tranchePrice}</span></div>
           <div className="receipt-row"><span>arrives as</span><span>{picked != null ? `lePSP in suspect #${fmtPepeId(picked)}` : 'lePSP'}</span></div>
-          <div className="receipt-row"><span>claim</span><span>after launch</span></div>
+          <div className="receipt-row"><span>claim</span><span>after launch · or let it ride</span></div>
+          <div className="receipt-row"><span>change of mind</span><span>{m.canWithdraw ? 'withdraw in full until launch' : '—'}</span></div>
           <p className="receipt-note">lePSP is locked earning PSP, held in a pepe NFT.</p>
         </div>
         <div className="receipt-teeth" aria-hidden="true" />

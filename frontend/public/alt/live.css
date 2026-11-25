@@ -348,6 +348,9 @@ html[data-theme=light] .stv-lineup [data-pepe-grid]>button::after{color:var(--pa
 
 /* genesis claim panel */
 .stv-genesis{background:var(--surface);border:1.5px solid var(--green);box-shadow:5px 5px 0 var(--shadow);padding:20px 22px;display:flex;flex-direction:column;gap:10px}
+.stv-survivor{background:var(--surface);border:1.5px dashed var(--line);box-shadow:4px 4px 0 var(--shadow);padding:16px 22px;display:flex;flex-direction:column;gap:8px}
+.stv-survivor .micro-label{color:var(--amber)}
+.stv-survivor .stv-copy{margin:0}
 .stv-genesis h2{margin:0;font-size:clamp(20px,2.2vw,28px)}
 .stv-genesis-picker{display:flex;flex-direction:column;gap:10px}
 
@@ -586,6 +589,9 @@ html[data-theme=light] .balance-max small{color:var(--green)}
 .pool-stat:first-child{border-left:0;padding-left:0}
 .pool-stat strong{font:600 22px var(--mono)}
 .pool-stat span{font:600 9px var(--mono);letter-spacing:1px;color:var(--muted)}
+.pool-withdraw{margin-top:4px;align-self:flex-start;font:600 10px var(--mono);letter-spacing:.5px;color:var(--muted);background:none;border:0;padding:0;text-decoration:underline dotted;cursor:pointer}
+.pool-withdraw:hover{color:var(--action)}
+.pool-withdraw:disabled{cursor:wait;opacity:.7}
 
 /* steps row */
 .ibco-steps{display:grid;grid-template-columns:300px minmax(0,1fr);gap:30px;align-items:end}

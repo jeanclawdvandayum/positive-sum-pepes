@@ -39,6 +39,8 @@ export const controllerAbi = parseAbi([
   'function PREDEPOSIT_ART_VERSION() view returns (uint256)',
   'function predeposit(uint256 mixETHAmount)',
   'function predepositWithPepe(uint256 mixETHAmount, uint256 pepeId)',
+  // rules v4: the change-of-mind window — full refund until launch closes
+  'function withdrawPredeposit(uint256 mixETHAmount)',
   // greenlist-IBCO (rules v3/v4): green-phase entry points + phase facts.
   // Membership = prev-round frozen survivor (PSPStaker.survivor, rules v4;
   // round 1 only: csv merkle proof).
@@ -71,6 +73,9 @@ export const controllerAbi = parseAbi([
   // the successor's birth behind the cooldown + survivor freeze (factory).
   'function detonate()',
   'function flatTime() view returns (uint256)',
+  // rules v4: detonation → cooldownEnd → freezeSurvivors (staker) → birth
+  'function cooldownDuration() view returns (uint256)',
+  'function cooldownEnd() view returns (uint256)',
   'function VEST_DURATION() view returns (uint256)',
   'event Detonated(address indexed by, uint256 potDistributed, address nextRound)',
 ])
@@ -92,6 +97,10 @@ export const stakerAbi = parseAbi([
   'function survivor(address) view returns (bool)',
   'function survivorsFrozen() view returns (bool)',
   'function survivorCount() view returns (uint256)',
+  // rules v4: permissionless once flatTime + cooldownEnd; idempotent
+  'function freezeSurvivors()',
+  // rules v4: frozen && !swept — the exit window for staked PSP and parked shares
+  'function rollWindowOpen() view returns (bool)',
   // rules v4: idle capital rides the successor; exit before the sweep to opt out.
   'function rolledSwept() view returns (bool)',
   'function rollSuccessor() view returns (address)',

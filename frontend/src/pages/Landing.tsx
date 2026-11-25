@@ -12,7 +12,7 @@ import CurveExplainer from './explainer/CurveExplainer'
 const BEATS: { name: string; copy: string; kind: BeatKind }[] = [
   {
     name: 'crash the opening party.',
-    copy: 'three days. public IBCO. pick your pepe and join the pooled opening buy. your deposit reserves that face and determines your share. the opening belongs to the people who show up.',
+    copy: 'a greenlist window for the last round’s survivors at the curve’s opening price, then a public window. pick your pepe and join the pooled opening buy. your deposit reserves that face and determines your share, and you can withdraw it in full until the launch. the opening belongs to the people who show up.',
     kind: 'predeposit',
   },
   {
@@ -47,7 +47,7 @@ const BEATS: { name: string; copy: string; kind: BeatKind }[] = [
   },
   {
     name: 'run it back.',
-    copy: 'the token factory needs another ticker and another sales pitch. PSP has another round. after detonation, anyone can help launch its successor. fresh predeposit. fresh token. fresh chart. old claims stay with the old round.',
+    copy: 'the token factory needs another ticker and another sales pitch. PSP has another round. after detonation, staked pepes survive: their idle capital rides into the successor’s greenlist by default, and a live pepe keeps a seat there. after a cooldown anyone freezes the survivor list and launches the successor. fresh predeposit. fresh token. fresh chart. old claims stay with the old round.',
     kind: 'respawn',
   },
 ]
@@ -61,6 +61,7 @@ const RULES: [string, string][] = [
   ['trading fees', 'the fee starts at 10% and decreases with reserves to 2.5% at wave ten. 60% of each fee goes to stakers and 35% goes to the pot.'],
   ['referrals', 'with a recorded referral, the final 5% goes to the referral chain. for everyone else, 4% goes to the pot and 1% goes to the deployer.'],
   ['cashing out', 'ladder winnings stay claimable after detonation. PSP redeems for its proportional share of that round’s remaining mixETH, with payouts rounded down.'],
+  ['surviving the blast', 'wallets holding staked PSP at the end of a round are its survivors. after detonation a cooldown runs, then anyone freezes the survivor list. the next round’s greenlist window is theirs, and their idle capital rolls in unless they withdraw before the next launch. an unclaimed launch share rides too, but takes no seat.'],
   ['what’s immutable', 'each round’s deployed contract code stays fixed. the factory owner retains controls for future curves and artwork, the stored UI and pending round reservations.'],
 ]
 

@@ -47,6 +47,9 @@ export const predepositMinimum = (version: unknown) => version === 1n || version
  *  v3 on (v4 = survivor greenlist answers in the same shape); older rounds and
  *  unreadable versions use the 2-tuple legacy ABI. */
 export const predepositEntryIbco = (version: unknown): boolean => typeof version === 'bigint' && version >= 3n
+/** withdrawPredeposit exists from rules v4 on; an older controller has no such
+ *  selector and would revert the whole call. */
+export const predepositWithdrawable = (version: unknown): boolean => typeof version === 'bigint' && version >= 4n
 export const predepositUncapped = (version: unknown, cap: bigint) => version === 2n && cap === 0n
 export const capHeadroom = (total: bigint, cap: bigint) => total < cap ? cap - total : 0n
 export function predepositLimit(balance: bigint, total: bigint, cap: bigint, walletCap: bigint, deposited: bigint, version?: unknown) {
@@ -113,4 +116,12 @@ export function greenPhaseLimit(balance: bigint, total: bigint, cap: bigint, gre
 export function openPhaseLimit(balance: bigint, total: bigint, cap: bigint, openPerWallet: bigint, myTotal: bigint, myGreen: bigint): bigint {
   const wallet = openPerWallet > 0n ? capHeadroom(myTotal - myGreen, openPerWallet) : balance
   return [balance, capHeadroom(total, cap), wallet].reduce((a, b) => (a < b ? a : b))
+}
+
+/// A wallet's cut of one tranche's claim pool (rules v3/v4: green pool =
+/// greenPoolProjected incl. the rolled escrow, open pool = the open window's
+/// own deposits), in percent to one decimal. Pass owned + commit / pool + commit
+/// for a live preview. undefined = no pool to cut yet.
+export function trancheCutPct(owned: bigint, pool: bigint): number | undefined {
+  return pool > 0n ? Math.min(100, Number((owned * 100_000n) / pool) / 1000) : undefined
 }

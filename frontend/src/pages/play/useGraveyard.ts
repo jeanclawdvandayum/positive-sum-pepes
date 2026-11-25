@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { factoryAbi, controllerAbi, hookAbi, stakerAbi, erc20Abi } from '../../lib/abi'
 import { readPredeposit } from '../../lib/predepositState'
+import { cooldownEndOf, rollExitOpen, shareClaimsOpen } from '../../lib/lifecycle'
 import { rpcCall } from '../../lib/rpc'
 import { ADDRESSES } from '../../lib/config'
 
@@ -27,9 +28,17 @@ export interface GraveyardRound {
   pspAllowance: bigint
   positions: { id: bigint; amount: bigint; pendingFees: bigint }[]
   unclaimedPredeposit: boolean
-  /// rules v4 opt-out roll. undefined on rounds whose contracts predate it.
+  /// rules v4 lifecycle. undefined on rounds whose contracts predate it.
+  ///   exitOpen — parked-share exits + staked-PSP withdrawal (flatTime → sweep)
+  ///   claimsOpen — share → pepe claims (flatTime → freeze; RolledByDefault after)
+  ///   cooldownEnd — flatTime + cooldownDuration; freezeSurvivors unlocks after
+  ///   survivor — this wallet holds staked principal: on the next greenlist
   exitOpen: boolean | undefined
+  claimsOpen: boolean | undefined
   rollSwept: boolean | undefined
+  survivorsFrozen: boolean | undefined
+  survivor: boolean | undefined
+  cooldownEnd: bigint | undefined
   parkedShare: bigint | undefined
   ridesMix: bigint | undefined
 }
@@ -90,7 +99,7 @@ export function useGraveyard(): {
             token: token as `0x${string}`, controller: controller as `0x${string}`, hook: hook as `0x${string}`,
             staker, mode: Number(mode), reserve: reserve ?? 0n, supply: supply ?? 0n, pot,
             pspBal: 0n, pspAllowance: 0n, positions: [], claimablePot: 0n, unclaimedPredeposit: false,
-            exitOpen: undefined, rollSwept: undefined, parkedShare: undefined, ridesMix: undefined,
+            exitOpen: undefined, claimsOpen: undefined, rollSwept: undefined, survivorsFrozen: undefined, survivor: undefined, cooldownEnd: undefined, parkedShare: undefined, ridesMix: undefined,
           }
 
           // wallet-scoped reads
@@ -110,18 +119,28 @@ export function useGraveyard(): {
             const deposit = await readPredeposit(controller, me)
             gr.unclaimedPredeposit = deposit.mixETHAmount > 0n && !deposit.claimed
             if (staker) {
-              const [staked, frozen, swept, parked, rides] = await Promise.all([
+              const [staked, frozen, swept, parked, rides, flatTime, cooldownDuration, survivor] = await Promise.all([
                 readPositions(staker, me, true),
                 soft(rpcCall(staker, stakerAbi, 'survivorsFrozen') as Promise<boolean>),
                 soft(rpcCall(staker, stakerAbi, 'rolledSwept') as Promise<boolean>),
                 soft(rpcCall(controller as `0x${string}`, controllerAbi, 'parkedShareOf', [me]) as Promise<bigint>),
                 soft(rpcCall(staker, stakerAbi, 'rolledEntitlement', [me]) as Promise<bigint>),
+                soft(rpcCall(controller as `0x${string}`, controllerAbi, 'flatTime') as Promise<bigint>),
+                soft(rpcCall(controller as `0x${string}`, controllerAbi, 'cooldownDuration') as Promise<bigint>),
+                soft(rpcCall(staker, stakerAbi, 'survivor', [me]) as Promise<boolean>),
               ])
               gr.positions = staked
               gr.rollSwept = swept
+              gr.survivorsFrozen = frozen
+              gr.survivor = survivor
               gr.parkedShare = parked
               gr.ridesMix = rides
-              gr.exitOpen = frozen === undefined || swept === undefined ? undefined : frozen && !swept
+              // a corpse is past detonation by construction (mode ≥ 2), so the
+              // flatTime-gated windows below are live from the first read
+              const facts = { flatTime: flatTime ?? 1n, cooldownDuration, survivorsFrozen: frozen, rollSwept: swept, now: 0n }
+              gr.exitOpen = rollExitOpen(facts)
+              gr.claimsOpen = shareClaimsOpen(facts)
+              gr.cooldownEnd = cooldownEndOf(flatTime ?? 1n, cooldownDuration)
             }
           }
           found.push(gr)

@@ -30,6 +30,13 @@ export interface Traits {
   bg: number
 }
 
+/// distinct faces an art version's DNA space can express (PepeDna.key's
+/// place value product — mirrors PepeArt*.COMBOS per version)
+export function pepeFaceCount(version: bigint): number {
+  const c = artFor(version).counts
+  return Object.values(c).reduce((n, k) => n * Number(k), 1)
+}
+
 /// codec v2 — 4 bits per axis, modulo the axis count (any uint256 is valid)
 export function decodeDna(dna: bigint, version = 1n): Traits {
   const art = artFor(version)

@@ -2,7 +2,7 @@ import AmountSlider from '../components/AmountSlider'
 import { AltClock } from '../alt/AltCommon'
 import AltIbcoView from '../alt/ibco-view'
 import { usePepeDnaVersion } from '../lib/usePepeDnaVersion'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco } from '../lib/predeposit'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable } from '../lib/predeposit'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
 import { predepositResult, type PredepositEntry } from '../lib/chainResults'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
@@ -64,6 +64,8 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   const [nonce, setNonce] = useState(0)
   const { state: pd, facts } = usePredepositState(round.controller, 4000, nonce)
   const rules3 = pd !== undefined && pd.phase !== undefined
+  // rules v4 selectors (greenPoolProjected, withdrawPredeposit) exist only on v4+ controllers
+  const rules4 = typeof predepositVersion === 'bigint' && predepositVersion >= 4n
   const [depositors, setDepositors] = useState<bigint | undefined>(undefined)
   const [myDep, setMyDep] = useState<PredepositEntry | undefined>(undefined)
   const [allowance, setAllowance] = useState<bigint | undefined>(undefined)
@@ -149,6 +151,12 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     { to: round.controller, abi: controllerAbi, functionName: 'projectedBoot' },
   ], rules3 && !!round.controller, 30000)
   const projectedBoot = bootRaw as bigint | undefined
+  // rules v4: the green tranche's claim denominator incl. the rolled escrow
+  // (== greenPoolMix at launch); v3 controllers revert on this selector
+  const [greenPoolRaw] = useRpcReads([
+    { to: round.controller, abi: controllerAbi, functionName: 'greenPoolProjected' },
+  ], rules4 && !!round.controller, 30000)
+  const greenPool = greenPoolRaw as bigint | undefined
   const [rideRaw] = useRpcReads([
     { to: hasPrevStaker ? prevStaker : undefined, abi: stakerAbi, functionName: 'rolledEntitlement', args: [address ?? ZERO] },
   ], rules3 && hasPrevStaker && !!address, 15000)
@@ -336,6 +344,37 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     }
   }
 
+  /// rules v4: the change-of-mind window. withdrawPredeposit refunds the full
+  /// mixETH amount while predeposits are open; the share shrinks with it and
+  /// the reserved pepe stays reserved, so a later deposit tops the position
+  /// back up. Older controllers have no such selector.
+  const [withdrawStep, setWithdrawStep] = useState<'idle' | 'tx' | 'done'>('idle')
+  const canWithdraw = isConnected && !!round.controller && !!myDep && myDep.mixETHAmount > 0n && !pd?.closed && !busy && predepositWithdrawable(predepositVersion)
+  async function withdraw() {
+    if (!round.controller || !canWithdraw) return
+    setError(null)
+    try {
+      setWithdrawStep('tx')
+      await writeContractAsync({
+        address: round.controller,
+        abi: controllerAbi,
+        functionName: 'withdrawPredeposit',
+        args: [myDep!.mixETHAmount],
+      })
+      setWithdrawStep('done')
+      setNonce((n) => n + 1)
+    } catch (e) {
+      fail(e)
+      setWithdrawStep('idle')
+    }
+  }
+  useEffect(() => {
+    if (withdrawStep !== 'done') return
+    setAmount('')
+    const t = setTimeout(() => setWithdrawStep('idle'), 2500)
+    return () => clearTimeout(t)
+  }, [withdrawStep])
+
   useEffect(() => {
     if (step !== 'done') return
     setAmount('')
@@ -384,7 +423,8 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     canSubmit={canSubmit} busy={busy} stepLabel={cta} onSubmit={runDeposit} error={error}
     launched={launched} onLaunch={pd?.launchable ? launch : undefined} launchable={!!pd?.launchable}
     myClaimed={myDep?.claimed}
-    projectedBoot={projectedBoot} myRide={myRide}
+    projectedBoot={projectedBoot} myRide={myRide} greenPool={greenPool}
+    canWithdraw={canWithdraw || withdrawStep === 'done'} onWithdraw={withdraw} withdrawStep={withdrawStep}
   />
   return (
     <div className={`pd-page space-y-4 ${variant === "alt" ? "alt-predeposit" : ""}`}>
@@ -481,7 +521,19 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
                   {!isConnected ? '—' : myDep === undefined ? '…' : wadToExact(myDep.mixETHAmount)}
                   {myDep?.claimed && <span className="text-xs font-bold text-emerald-600">claimed ✓</span>}
                 </div>
-                <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">your predeposit (mix)</div>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wide text-slate-400">your predeposit (mix)</div>
+                  {(canWithdraw || withdrawStep === 'done') && (
+                    <button
+                      onClick={withdraw}
+                      disabled={!canWithdraw}
+                      title="Withdraw your whole predeposit back to mixETH while predeposits are open."
+                      className="text-[11px] font-bold text-slate-500 underline decoration-dotted hover:text-rose-500 disabled:cursor-wait"
+                    >
+                      {withdrawStep === 'done' ? 'withdrawn ✓' : withdrawStep === 'tx' ? 'withdrawing…' : 'withdraw all'}
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
             {myRide !== undefined && myRide > 0n && <p className="mt-3 rounded-2xl bg-emerald-50 px-3 py-2 text-xs leading-relaxed text-emerald-800">

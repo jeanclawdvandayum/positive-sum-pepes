@@ -7,7 +7,8 @@ import { useAccount } from 'wagmi'
 import { rpcCall } from '../lib/rpc'
 import { erc20Abi, hookAbi, stakerAbi, controllerAbi, graveZapAbi } from '../lib/abi'
 import { ADDRESSES } from '../lib/config'
-import { fmtAmount, fmtPrice, fmtPepeId } from '../lib/format'
+import { fmtAmount, fmtPrice, fmtPepeId, fmtCountdown } from '../lib/format'
+import { useNow } from '../phase/PhaseEngine'
 import { useGraveyard, type GraveyardRound } from './play/useGraveyard'
 import { PlayStyles } from './play/PlayStyles'
 import HallOfDetonations from './graveyard/HallOfDetonations'
@@ -67,6 +68,14 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
   const parked = round.parkedShare ?? 0n
   const parkedMix = perPsp !== undefined ? (parked * perPsp) / 10n ** 18n : undefined
   const parkedExit = round.exitOpen && parked > 0n
+  // rules v4 post-detonation clock: cooldown → freezeSurvivors → spawn → sweep
+  const now = useNow()
+  const cooldownLeft = round.exitOpen === true && round.survivorsFrozen === false && round.cooldownEnd !== undefined
+    ? Math.max(0, Number(round.cooldownEnd - BigInt(now))) : undefined
+  const inCooldown = cooldownLeft !== undefined && cooldownLeft > 0
+  const survivorLine = round.survivor === true
+    ? `your staked pepes are on round ${nextRound}'s greenlist`
+    : round.survivor === false ? `none of your pepes are on round ${nextRound}'s greenlist` : null
 
   async function redeem() {
     if (!round.hook || !address || round.pspBal <= 0n) return
@@ -178,16 +187,30 @@ function DeadRoundCard({ round }: { round: GraveyardRound }) {
         )}
       </div>
 
-      {round.unclaimedPredeposit && round.exitOpen !== true && !round.rollSwept && (
+      {round.unclaimedPredeposit && round.claimsOpen === true && (
         <button className="m-4 rounded border border-line px-4 py-2" disabled={claiming} onClick={async () => {
           setClaiming(true); setRedeemErr(null)
           try { await writeContractAsync({ address: round.controller, abi: controllerAbi, functionName: 'claimPredepositPSP' }, false, hatchFx) }
           catch (e) { setRedeemErr(e instanceof Error ? e.message : 'Predeposit claim failed') }
           finally { setClaiming(false) }
-        }}>{claiming ? 'claiming…' : 'claim your predeposit position, then unlock below'}</button>
+        }}>{claiming ? 'claiming…' : inCooldown ? `claim your predeposit position before the survivor list freezes (${fmtCountdown(cooldownLeft ?? 0)})` : 'claim your predeposit position, then unlock below'}</button>
+      )}
+      {round.unclaimedPredeposit && round.claimsOpen === false && !round.rollSwept && (
+        <p className="m-4 rounded border border-line bg-bg-2 p-4 text-xs leading-relaxed text-text-lo">
+          the survivor list is frozen: your unclaimed pooled-buy share rides round {nextRound} by default. exit your parked share below to opt out.
+        </p>
       )}
       {round.exitOpen && (
         <div className="m-4 rounded-xl border border-line bg-bg-2 p-4 text-xs leading-relaxed text-text-lo">
+          {inCooldown && (
+            <p className="mb-2">
+              cooldown: the survivor list freezes in <span className="tabular font-data text-text-hi">{fmtCountdown(cooldownLeft ?? 0)}</span>.
+              {survivorLine ? ` ${survivorLine}; withdrawing staked PSP before the freeze takes it off.` : ''} exits stay open until round {nextRound} launches.
+            </p>
+          )}
+          {round.survivorsFrozen === true && (
+            <p className="mb-2">survivor list frozen. {survivorLine ? `${survivorLine}.` : ''} exits stay open until round {nextRound} launches.</p>
+          )}
           {rides > 0n ? (
             <p>
               idle capital rides round {nextRound} by default: about <span className="tabular font-data text-text-hi">{fmtAmount(rides)} mixETH</span> of yours

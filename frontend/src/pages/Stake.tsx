@@ -11,6 +11,7 @@ import { useRound, useBalances } from '../lib/useRound'
 import { useRpcReads } from '../lib/useRpcReads'
 import { rpcCall } from '../lib/rpc'
 import { fmtAmount, fmtCountdown, parseAmountToWad, wadToExact } from '../lib/format'
+import { useNow } from '../phase/PhaseEngine'
 import MixLogo from '../components/MixLogo'
 import PepePicker from '../components/PepePicker'
 import PepeCards, { type PepeEntry } from '../components/PepeCards'
@@ -329,23 +330,28 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
   /// fresh pepe with the share locked in.
   const [myDep, setMyDep] = useState<{ mixETHAmount: bigint; claimed: boolean } | undefined>(undefined)
   const [claimStep, setClaimStep] = useState<'idle' | 'tx' | 'done' | 'err'>('idle')
-  // rules v4: claims close when a dying round's survivors freeze (RolledByDefault)
+  // rules v4: claims close when a dying round's survivors freeze (RolledByDefault);
+  // a live position (incl. a claimed share) is this wallet's greenlist seat
   const [survivorsFrozen, setSurvivorsFrozen] = useState(false)
+  const [survivor, setSurvivor] = useState<boolean | undefined>(undefined)
   useEffect(() => {
     setMyDep(undefined)
+    setSurvivor(undefined)
     if (!round.controller || !address || (round.mode ?? 0) < 1) return
     let dead = false
     const c = round.controller
     const who = address
     const staker = round.staker
     const dying = (round.flatTime ?? 0n) > 0n
+
     async function tick() {
       try {
-        const [d, frozen] = await Promise.all([
+        const [d, frozen, alive] = await Promise.all([
           readPredeposit(c, who),
           dying && staker ? rpcCall(staker, stakerAbi, 'survivorsFrozen') as Promise<boolean> : Promise.resolve(false),
+          dying && staker ? rpcCall(staker, stakerAbi, 'survivor', [who]) as Promise<boolean> : Promise.resolve(undefined),
         ])
-        if (!dead) { setMyDep(d); setSurvivorsFrozen(frozen) }
+        if (!dead) { setMyDep(d); setSurvivorsFrozen(frozen); setSurvivor(alive) }
       } catch { /* keep last */ }
     }
     tick()
@@ -390,6 +396,11 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
   }
 
   const claimable = (round.mode ?? 0) >= 1 && myDep !== undefined && !myDep.claimed && myDep.mixETHAmount > 0n && !survivorsFrozen
+  // rules v4: a dying round's cooldown → freezeSurvivors; live seats ride
+  const dying = (round.flatTime ?? 0n) > 0n
+  const now = useNow()
+  const cooldownLeft = dying && round.cooldownEnd !== undefined ? Math.max(0, Number(round.cooldownEnd - BigInt(now))) : undefined
+  const nextRound = (round.id + 1n).toString()
 
   const multiBusy = multiStep === 'tx'
 
@@ -473,6 +484,7 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
           claimable, myDep, canChooseGenesis, genesisPepe, setGenesisPepe, genesisSeed,
           rerollGenesis: () => setGenesisSeed(s => s + 1),
           claimStep, claimGenesis, drip, dripStep, error, tickerItems,
+          survivor: dying && survivor !== undefined ? { alive: survivor, frozen: survivorsFrozen, cooldownLeft } : undefined,
         }}
       />
     )
@@ -486,12 +498,27 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
       <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
         {/* ── left: identity and earned fees ── */}
         <div className="flex min-w-0 flex-col gap-4">
+          {dying && survivor !== undefined && (
+            <section className="rounded-2xl border border-pepe bg-bg-1 p-5">
+              <h2 className="font-display text-lg">{survivor ? `you survived round ${round.id.toString()}` : 'not on the survivor list'}</h2>
+              <p className="mt-1 text-xs leading-relaxed text-text-lo">
+                {survivorsFrozen
+                  ? survivor
+                    ? `your staked pepes are frozen into round ${nextRound}’s greenlist: their idle capital rides there by default, and you get its greenlist predeposit window. withdrawing before round ${nextRound} launches opts the capital out, not the seat.`
+                    : `the survivor list is frozen and none of your pepes hold staked principal. round ${nextRound}’s open window is still yours.`
+                  : survivor
+                    ? `your staked pepes hold round ${nextRound}’s greenlist seats. the list freezes when the cooldown ends (${fmtCountdown(cooldownLeft ?? 0)}); withdrawing a pepe’s PSP before then gives up its seat.`
+                    : `no staked principal, so no seat yet. stake PSP, or claim your launch share below, before the cooldown ends (${fmtCountdown(cooldownLeft ?? 0)}) to make round ${nextRound}’s greenlist.`}
+              </p>
+            </section>
+          )}
           {claimable && (
             <section className="rounded-2xl border border-pepe bg-bg-1 p-5">
               <h2 className="font-display text-lg">your first bag is waiting</h2>
               <p className="mt-1 text-xs leading-relaxed text-text-lo">
                 your {fmtAmount(myDep!.mixETHAmount)} mixETH predeposit bought a share of the launch PSP.
                 claim it into a fresh pepe NFT. your lePSP stays locked, and you keep your share of the fees earned before claiming.
+                {dying && !survivorsFrozen ? ` claims close when the survivor list freezes (${fmtCountdown(cooldownLeft ?? 0)}); a claimed live pepe takes a round ${nextRound} greenlist seat, an unclaimed share only rides.` : ''}
               </p>
               {canChooseGenesis && <div className="mt-4">
                 <p className="mb-3 text-xs text-text-lo">pick your first frog. the art is yours when the claim lands.</p>

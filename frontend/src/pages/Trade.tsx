@@ -77,7 +77,8 @@ export default function Trade() {
         </div>
       )}
       {spawnFromRoundId !== undefined && (
-        <SpawnRoundPanel key={`${ADDRESSES.factory}:${spawnFromRoundId}`} factory={ADDRESSES.factory} destroyedRoundId={spawnFromRoundId} />
+        <SpawnRoundPanel key={`${ADDRESSES.factory}:${spawnFromRoundId}`} factory={ADDRESSES.factory} destroyedRoundId={spawnFromRoundId}
+          staker={round.staker} flatTime={round.flatTime} cooldownDuration={round.cooldownDuration} survivorsFrozen={round.survivorsFrozen} survivorCount={round.survivorCount} />
       )}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-5">
         {/* Stretch both cards to the shared row height on wide screens. */}
