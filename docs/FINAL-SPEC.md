@@ -118,8 +118,9 @@ flattens the curve, opens every lock and marks the round destroyed — then the
 round enters its **exit cooldown** of `COOLDOWN_DURATION` (a deployment knob on
 the factory, `cooldownWindowSec`, default 1 day; 0 is legal and means no
 cooldown). During the cooldown, positions exit exactly as before: fee claims,
-flat-curve withdrawal and fee-free redemption stay open — indefinitely, as
-always.
+flat-curve withdrawal and fee-free redemption stay open. Once a successor
+launches, whatever is still staked rides into it instead (see *Auto-roll
+into the next IBCO* below).
 
 At `flatTime + COOLDOWN_DURATION` anyone may call `freezeSurvivors()` on the
 round's staker. That permissionless, idempotent call snapshots the **survivor
@@ -161,9 +162,10 @@ open.
 ### Rounds survived
 
 The factory keeps a per-wallet ledger: `survivedRounds` counts each round the
-wallet came back to via a green deposit (once per round, on the first such
-deposit). It is the clout counter — surviving-and-returning streaks grow it;
-exiting the graveyard or entering through the open phase does not.
+wallet came back to via a green deposit or a rolled-in share (once per round,
+on the first such claim). It is the clout counter — surviving-and-returning
+streaks grow it; exiting the graveyard or entering through the open phase
+does not.
 
 ### Referral carry
 
@@ -175,52 +177,90 @@ least the minimum referrer stake this round, or the carry lapses and the
 unattributed share flows to the pot. A fresh recorded link always overrides
 the carry.
 
-### Auto-roll into the next IBCO
+### Auto-roll into the next IBCO (opt-out, November 2026)
 
-Survival is not merely eligibility — a position that rides out the cooldown is
-**rolled into the successor's IBCO with its capital**. After the freeze,
-rolling is permissionless and pays only ever the position's owner:
+Survival is not merely eligibility. When a successor launches, the dying
+round's **idle capital rides into its IBCO by default**: every position still
+staked and every unclaimed IBCO share is redeemed and rolled into the
+successor's green tranche. Nobody sends a roll transaction — the rebirth
+chain's existing driver does the work inside the `launchPooledBuy` it already
+sends. Walking away is the explicit act.
 
-- `staker.rollPositions(ids)` — for each staked position: accrued fees settle
-  to the owner, the stake unwinds, and the principal PSP is redeemed
-  fee-free against the frozen curve (`redeemBacking` — flat payout per PSP
-  never changes after death, so when a roll executes is value-neutral). The
-  mixETH escrows on the dying round's staker as `rolledMix[owner]`.
-- `controller.rollGenesisShare(user)` — the same for a parked, unclaimed IBCO
-  share; a wallet's own post-freeze `claimPredepositPSP` routes here too (no
-  NFT is minted into a greenlist that already froze).
+**What rides.** The staked principal of every position (the locked PSP,
+including the fee-bearing genesis position) and the unclaimed IBCO shares
+(the virtual genesis lock). Capital that left the round before the sweep
+does not: a position withdrawn is PSP in its owner's wallet, a parked share
+exited is mixETH in its owner's wallet.
 
-Keepers, altruists or the owners themselves drive rolls (identical
-permissionless model to `freezeSurvivors`/`reserveSpawn`/`birthStep` — the
-rebirth chain already needs a driver). A position nobody rolls simply remains
-a normal graveyard position: withdrawal and redemption stay open forever.
+**The exit window — detonation to the successor's launch.**
 
-At the successor's birth, the factory designates it the dying round's sole
-roll sweeper. Its `launchPooledBuy` then sweeps the whole escrow in one
-transaction into the **green tranche**: rolled boot pays the same 10%
-genesis pot fee as every other deposit and buys in the first (cheapest)
-curve segment. Per-wallet shares are exact pro-rata:
-`greenPSPSnapshot × rolledMix[w] / (fresh green + rolled boot)` — claimed
-lazily through the ordinary `claimPredepositPSP`, which also counts the
-wallet's return in the factory's `survivedRounds` ledger. Rolled capital is
-uncapped (it is a conversion, not a raise); fresh green deposits keep their
-`500/N` cap alongside it.
+- `staker.withdraw(pepeId)` (and the grave-zap's `withdrawFor`): exactly as in
+  any dead round — the principal PSP comes out instantly and sells fee-free
+  on the flat curve. Survivor status is untouched: the greenlist froze at the
+  freeze, and withdrawing afterwards never removes a wallet from it.
+- `controller.exitParkedShare()` — the owner's unclaimed IBCO share,
+  including capital that rolled into this round from the one before and was
+  never claimed, redeems fee-free against the flat curve and pays out in
+  mixETH with its accrued fees. Owner-only; no permissionless path can force
+  an exit.
+- `claimPredepositPSP` on the dying round is closed once its survivors froze
+  (`RolledByDefault`): no NFT is minted into a greenlist that already froze.
+  A share rides or exits, nothing else.
+
+**The sweep.** At the successor's birth the factory designates it the dying
+round's sole sweeper. Its `launchPooledBuy` calls `sweepRolledMix()`: the
+whole locked PSP (`totalLocked`) is redeemed against the frozen curve
+(`redeemBacking` — the flat payout per PSP never changes after death, so when
+the sweep lands is value-neutral), together with the genesis position's
+accrued fees, and lands in the successor as `rolledBootMix`. Two totals
+freeze as the entitlement denominator: `rollPSP` (what was redeemed) and
+`rollMix` (what it fetched). From then on `withdraw` reverts `RolledAway` on
+that round — the principal now lives in the successor — while position-level
+fee claims stay open as always.
+
+**What each wallet owns.** `rolledEntitlement(wallet)` is
+`(staked PSP + unclaimed parked share) × rollMix / rollPSP` — before the
+sweep, the same share of the live projection `projectedRoll()`; after it, the
+exact frozen amounts. Staked PSP moves with its NFT, so a sold position's
+entitlement follows the buyer. On the successor, rolled capital is a
+green-tranche deposit like any other: the share is
+`greenPSPSnapshot × entitlement / (fresh green + rolled boot)`, claimed
+lazily through the ordinary `claimPredepositPSP` exactly once, which counts
+the wallet's return in the factory's `survivedRounds` ledger. Rolled boot
+pays the same genesis pot fee as every other deposit and buys in the first
+(cheapest) curve segment; it is uncapped (a conversion, not a raise) and
+never counts toward `PREDEPOSIT_CAP` — the cap and the launch trigger key off
+fresh deposits only. Rolled wallets get capital, not membership: the
+greenlist is still exactly the frozen survivor map.
+
+**Roll-through.** Capital that rode into round N and was never claimed there
+does not strand when round N dies: it is part of the wallet's parked share in
+round N and rides the N→N+1 sweep the same way, or leaves through round N's
+`exitParkedShare`. Doing nothing consumes no flag; the first claim consumes
+the entitlement exactly once.
+
+**What the interfaces show.** `projectedBoot()` is the displayed IBCO total —
+fresh predeposit + carry bonus + the previous round's projection (equal to
+`rolledBootMix` once swept); `greenPoolProjected()` is the green-tranche pool
+likewise. A wallet sees its own `rolledEntitlement` as what will land in its
+green share at launch, and the dying round's graveyard shows both exit doors
+until the sweep, then where the capital went.
+
+**Why opt-out.** Under opt-in, a position whose owner never sent the roll
+command stayed in a dead round whose curve could no longer be bought from —
+its capital sat in a graveyard nobody could put back to work. With opt-out
+the default is the one that keeps capital working; the exit window is the
+safety valve, and leaving costs exactly one transaction by whoever wants out.
 
 ### The change-of-mind window
 
-Until the exact launch transaction, **every IBCO participant can walk away**:
-
-- `controller.withdrawPredeposit(amount)` — any depositor, greenlisted or
-  not, takes deposits back in full (pre-launch there is no curve, so there
-  is nothing to pro-rate). Withdrawals burn the green leg first; all caps
-  key off current balances, so withdraw-and-redeposit cycles can never
-  exceed what a straight deposit could. The per-pepe art reservation stays.
-- `staker.unroll()` — rolled capital bails identically: the full escrow
-  returns as mixETH. After the sweep (the successor's launch), both doors
-  close: the value is committed to the round, and rolled wallets are
-  ordinary shareholders who claim and, if they still want out, exit through
-  the round itself.
-
-The window is the safety valve that makes auto-roll fair: nobody is trapped
-in the next round — rollover is simply the default, and walking away is one
-permissionless transaction until the curve launches.
+Until the exact launch transaction, **every fresh IBCO participant can walk
+away**: `controller.withdrawPredeposit(amount)` — any depositor, greenlisted
+or not — takes deposits back in full (pre-launch there is no curve, so there
+is nothing to pro-rate). Withdrawals burn the green leg first; all caps key
+off current balances, so withdraw-and-redeposit cycles can never exceed what
+a straight deposit could. The per-pepe art reservation stays. Rolled-in
+capital walks away through the dying round's doors above, which close at the
+same launch transaction. Nobody is trapped in the next round: rollover is
+simply the default, and walking away is one transaction until the curve
+launches.

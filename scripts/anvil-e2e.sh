@@ -252,16 +252,17 @@ fi
 MODE=$(cast call "$R2_HOOK" "mode()(uint8)" --rpc-url "$RPC")
 echo "  R2 hook mode=$MODE (0 = Predeposit expected)"
 
-# ── 8b. AUTO-ROLL (rules v4): alice's round-1 position rolls into round 2's
-# IBCO — a permissionless RANDO drives it; the escrow lands under alice and
-# rides the green tranche when round 2 launches.
+# ── 8b. OPT-OUT AUTO-ROLL (rules v4): alice's round-1 position rides round 2's
+# IBCO by DEFAULT — nobody sends a roll tx. Her entitlement is derived lazily
+# from the previous staker (staked PSP + parked share against the flat curve's
+# R/S); round 2's launch sweep redeems the whole locked PSP and freezes
+# rollPSP/rollMix as the per-wallet denominator.
 ALICE_NFT=$(cast call "$R1_STAKER" "primaryOf(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
 [ "$ALICE_NFT" != "0" ] || { echo "✗ alice has no round-1 position to roll"; exit 1; }
-send "R1 rollPositions alice (permissionless rando)" "$K_RANDO" "$R1_STAKER" \
-  "rollPositions(uint256[])" "[$ALICE_NFT]"
-ROLLED=$(cast call "$R1_STAKER" "rolledMix(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
-[ "$ROLLED" != "0" ] || { echo "✗ auto-roll escrowed nothing"; exit 1; }
-echo "  ✓ alice rolled $ROLLED wei mixETH into round 2's IBCO (green tranche)"
+ROLLED=$(cast call "$R1_STAKER" "rolledEntitlement(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
+[ "$ROLLED" != "0" ] || { echo "✗ auto-roll projects nothing for alice"; exit 1; }
+PROJ_BOOT=$(cast call "$R2_CTRL" "projectedBoot()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+echo "  ✓ alice's idle capital rides round 2 by default: $ROLLED wei mixETH projected (projectedBoot=$PROJ_BOOT)"
 
 # ── 9. round 2 is ALIVE: drive its lifecycle — predeposit → launch → buy ────
 # rules v3: round 2 opens with a GREEN window (round-1 holders only) —
@@ -269,10 +270,22 @@ echo "  ✓ alice rolled $ROLLED wei mixETH into round 2's IBCO (green tranche)"
 warp_to $(( $(TS) + PRE_SEC + 1 ))
 send "R2 predeposit alice (10 mix)" "$K_ALICE" "$ZAPIN" --value 10ether "zapInPredeposit(address,uint256)" "$R2_CTRL" 0
 warp_to $(( $(TS) + PRE_SEC + 5 ))
-send "R2 launchPooledBuy (rando)" "$K_RANDO" "$R2_CTRL" "launchPooledBuy()"
+R1_ROLLMIX_PRE=$(cast call "$R1_STAKER" "rollMix()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+R1_PROJROLL=$(cast call "$R1_STAKER" "projectedRoll()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+R1_GENFEES=$(( $(cast call "$R1_STAKER" "pendingFeesOf(uint256)(uint256)" 0 --rpc-url "$RPC" | awk '{print $1}') \
+             + $(cast call "$R1_STAKER" "pendingFeesMixETH()(uint256)" --rpc-url "$RPC" | awk '{print $1}') ))
+send "R2 launchPooledBuy (rando) — the sweep IS the roll" "$K_RANDO" "$R2_CTRL" "launchPooledBuy()"
 R2_ROLLED=$(cast call "$R2_CTRL" "rolledBootMix()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
-[ "$R2_ROLLED" = "$ROLLED" ] || { echo "✗ rolled boot not swept (got $R2_ROLLED, want $ROLLED)"; exit 1; }
-echo "  ✓ rolled escrow swept into round 2's green tranche at launch"
+[ "$R2_ROLLED" != "0" ] || { echo "✗ rolled boot swept nothing"; exit 1; }
+R1_ROLLMIX=$(cast call "$R1_STAKER" "rollMix()(uint256)" --rpc-url "$RPC" | awk '{print $1}')
+[ "$R1_ROLLMIX" = "$R1_PROJROLL" ] || { echo "✗ sweep != projection (rollMix=$R1_ROLLMIX, projectedRoll=$R1_PROJROLL)"; exit 1; }
+# (uint256 sums exceed bash's signed 64-bit arithmetic — python3 does the add)
+R1_WANT=$(python3 -c "print($R1_ROLLMIX + $R1_GENFEES)")
+[ "$R2_ROLLED" = "$R1_WANT" ] || { echo "✗ rolled boot != redemption + genesis fees (got $R2_ROLLED, want $R1_WANT)"; exit 1; }
+[ "$R1_ROLLMIX_PRE" = "0" ] || { echo "✗ rollMix set before the sweep"; exit 1; }
+ROLLED_FROZEN=$(cast call "$R1_STAKER" "rolledEntitlement(address)(uint256)" "$ALICE" --rpc-url "$RPC" | awk '{print $1}')
+[ "$ROLLED_FROZEN" = "$ROLLED" ] || { echo "✗ alice's entitlement moved at the sweep (projected $ROLLED, frozen $ROLLED_FROZEN)"; exit 1; }
+echo "  ✓ sweep redeemed $R1_ROLLMIX wei mixETH (+$R1_GENFEES genesis fees) into round 2's green tranche; alice's entitlement frozen at $ROLLED_FROZEN"
 send "R2 claim PSP alice (open deposit + rolled green in one NFT)" "$K_ALICE" "$R2_CTRL" "claimPredepositPSP()"
 read -r C0 C1 <<< "$(sort_pair "$MIX" "$R2_TOKEN")"
 send "R2 buy 1 ETH via zapIn (rando)" "$K_RANDO" "$ZAPIN" --value 1ether \
