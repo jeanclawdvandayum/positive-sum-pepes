@@ -187,10 +187,14 @@ chain's existing driver does the work inside the `launchPooledBuy` it already
 sends. Walking away is the explicit act.
 
 **What rides.** The staked principal of every position (the locked PSP,
-including the fee-bearing genesis position) and the unclaimed IBCO shares
-(the virtual genesis lock). Capital that left the round before the sweep
-does not: a position withdrawn is PSP in its owner's wallet, a parked share
-exited is mixETH in its owner's wallet.
+including the fee-bearing genesis position) and every unclaimed IBCO share
+of the virtual genesis lock, from **both** tranches: green deposits and open
+deposits alike. The destination is one: the successor's greenlist tranche,
+whatever tranche the capital came from (ruled 2026-11-25: all surviving
+positions auto-route to the next round's greenlist tranche for its IBCO).
+Capital that left the round before the sweep does not: a position withdrawn
+is PSP in its owner's wallet, a parked share exited is mixETH in its owner's
+wallet.
 
 **The exit window — detonation to the successor's launch.**
 

@@ -688,6 +688,15 @@ contract SurvivorAutoRoll is SurvivorGreenlistBase {
         vm.prank(bob);
         c2.claimPredepositPSP();
         assertGt(c2.staker().stakedTotalOf(bob), 0);
+        // bob predeposited the OPEN tranche of round 1; his idle share lands
+        // in round 2's GREEN tranche — one destination for every survivor
+        // (ruled 2026-11-25), exact pro-rata against the green pool
+        assertEq(
+            c2.staker().stakedTotalOf(bob),
+            Math.mulDiv(c2.greenPSPSnapshot(), staker1.rolledEntitlement(bob), c2.greenPoolMix()),
+            "an open-tranche share rides into the successor's green tranche"
+        );
+        assertGt(c2.greenPoolMix(), c2.totalGreenMixETH(), "the rolled boot is inside the green pool");
         vm.prank(dave);
         vm.expectRevert(RoundController.ZeroAmount.selector);
         c2.claimPredepositPSP();
