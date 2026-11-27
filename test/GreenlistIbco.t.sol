@@ -395,21 +395,19 @@ contract GreenlistIbcoPhases is GreenlistIbcoBase {
     }
 
     function test_SharedThousandCap_BoundaryAndCapLaunch() public {
-        address[] memory csv = _csv3();
+        // a 2-entry csv splits 500 exactly (rules v4 2026-11-27: open is
+        // capped at OPEN_POOL_CAP on its own, so 500 + 500 = the shared cap)
+        address[] memory csv = new address[](2);
+        csv[0] = alice;
+        csv[1] = bob;
         RoundController c = _deployRound(csv).controller;
 
-        // green fills its floor budget (3 x floor(500/3) — 2 wei short)
-        _green(c, csv, alice, GREEN_CAP_3);
-        _green(c, csv, bob, GREEN_CAP_3);
-        _green(c, csv, carol, GREEN_CAP_3);
-        assertEq(c.totalPredepositMixETH(), 3 * GREEN_CAP_3);
+        _green(c, csv, alice, 250e18);
+        _green(c, csv, bob, 250e18);
+        assertEq(c.totalPredepositMixETH(), 500e18);
 
         vm.warp(c.predepositStartTime() + GREEN_SEC);
-        // 49 fresh wallets fill 490; alice's 10 plus bob's 2-wei dust
-        // (floor rounding leaves exactly 2 wei of green headroom) finish 1000
-        _openFor(c, 10e18, 49, "shared-cap-");
-        _open(c, alice, 10e18);
-        _open(c, bob, 2);
+        _openFor(c, 10e18, 50, "shared-cap-");
         assertEq(c.totalPredepositMixETH(), 1000e18, "exactly at the shared cap");
 
         vm.startPrank(dave);
@@ -491,12 +489,15 @@ contract GreenlistIbcoLaunch is GreenlistIbcoBase {
         vm.prank(rando);
         c.launchPooledBuy();
 
-        // exact segmentation: F(0.9*G), then F(0.9*(G+O)) - F(0.9*G)
-        uint256 greenExp = hook.sineGenesisPSP(90e18);
+        // ONE wave (scoopy 2026-11-27: green buys first): green takes the
+        // cheapest prefix Q(0.9*G) of the full boot's curve, open the segment
+        // above it up to Q(0.9*(G+O))
         uint256 totalExp = hook.sineGenesisPSP(144e18);
-        assertEq(c.greenPSPSnapshot(), greenExp, "buy #1 = green pool integral");
-        assertEq(c.openPSPSnapshot(), totalExp - greenExp, "buy #2 = the remainder");
+        uint256 greenExp = hook.sineGenesisPrefixPSP(144e18, 90e18);
+        assertEq(c.greenPSPSnapshot(), greenExp, "green = the wave's first segment");
+        assertEq(c.openPSPSnapshot(), totalExp - greenExp, "open = the segment above");
         assertEq(c.genesisPSPSnapshot(), totalExp, "total unchanged");
+        assertGt(greenExp * 54e18, (totalExp - greenExp) * 90e18, "green cheaper per mixETH than open");
         uint256 openShare = (totalExp - greenExp) * 10e18 / 60e18;
         _claimExpect(c, alice, greenExp + openShare);
         _claimExpect(c, bob, openShare);
