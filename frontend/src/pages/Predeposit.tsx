@@ -2,7 +2,7 @@ import AmountSlider from '../components/AmountSlider'
 import { AltClock } from '../alt/AltCommon'
 import AltIbcoView from '../alt/ibco-view'
 import { usePepeDnaVersion } from '../lib/usePepeDnaVersion'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable } from '../lib/predeposit'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, openPhaseCap, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable } from '../lib/predeposit'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
 import { predepositResult, type PredepositEntry } from '../lib/chainResults'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
@@ -134,6 +134,9 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   const ZERO = '0x0000000000000000000000000000000000000000' as const
   const { greenEnd, openEnd } = ibcoEnds(pd?.startTime, facts?.greenSec, facts?.openSec, facts?.legacySec, pd?.greenPerWallet)
   const phaseNow = rules3 ? ibcoPhaseAt(nowSec, greenEnd, openEnd) : undefined
+  /// pooled cap the open phase can reach: green is final there, so the total
+  /// tops out at greenTotal + OPEN_POOL_CAP on rounds that carry the constant
+  const openCap = pd ? openPhaseCap(pd.cap, phaseNow === 1 ? pd.greenTotal : undefined, round.openPoolCap) : undefined
   const [prevStakerRaw, greenRootRaw] = useRpcReads([
     { to: round.controller, abi: controllerAbi, functionName: 'PREV_STAKER' },
     { to: round.controller, abi: controllerAbi, functionName: 'GREEN_ROOT' },
@@ -231,12 +234,12 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
       : phaseNow === 0
         ? greenPhaseLimit(mixBal, pd.total, pd.cap, pd.greenPerWallet ?? 0n, myGreen)
         : phaseNow === 1
-          ? openPhaseLimit(mixBal, pd.total, pd.cap, pd.openPerWallet ?? 0n, myDepAmount, myGreen)
+          ? openPhaseLimit(mixBal, pd.total, openCap ?? pd.cap, pd.openPerWallet ?? 0n, myDepAmount, myGreen)
           : 0n
     : mixBal !== undefined && pd && walletCap !== undefined && myDep !== undefined
       ? predepositLimit(mixBal, pd.total, pd.cap, walletCap, myDepAmount, predepositVersion) : undefined
   const uncapped = !!pd && predepositUncapped(predepositVersion, pd.cap)
-  const globalRemaining = pd && !uncapped ? capHeadroom(pd.total, pd.cap) : undefined
+  const globalRemaining = pd && !uncapped ? capHeadroom(pd.total, openCap ?? pd.cap) : undefined
   const globalCapExceeded = globalRemaining !== undefined && amountWad > globalRemaining
   const belowMinimum = amountWad > 0n && amountWad < minimum
   const legacyDust = globalRemaining !== undefined && globalRemaining > 0n && globalRemaining < minimum
@@ -383,7 +386,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   }, [step])
 
   const pct =
-    pd && pd.cap > 0n ? Math.min(100, Number((pd.total * 10000n) / pd.cap) / 100) : 0
+    pd && pd.cap > 0n ? Math.min(100, Number((pd.total * 10000n) / (openCap ?? pd.cap)) / 100) : 0
 
   const cta = !isConnected
     ? 'connect wallet'

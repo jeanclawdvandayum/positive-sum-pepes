@@ -51,6 +51,7 @@ export const controllerAbi = parseAbi([
   'function OPEN_DURATION() view returns (uint256)',
   'function GREEN_PER_WALLET() view returns (uint256)',
   'function OPEN_PER_WALLET() view returns (uint256)',
+  'function OPEN_POOL_CAP() view returns (uint256)',
   'function GREEN_ROOT() view returns (bytes32)',
   'function PREV_STAKER() view returns (address)',
   'function predepositPepe(address user) view returns (uint256)',

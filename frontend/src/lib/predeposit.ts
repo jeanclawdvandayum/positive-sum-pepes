@@ -110,9 +110,21 @@ export function greenPhaseLimit(balance: bigint, total: bigint, cap: bigint, gre
   return [balance, capHeadroom(total, cap), greenWalletHeadroom(greenPerWallet, myGreen)].reduce((a, b) => (a < b ? a : b))
 }
 
+/// Effective pooled cap of the OPEN phase: the open tranche never takes more
+/// than OPEN_POOL_CAP (rules v4, 2026-11-27), so once the green tranche is
+/// final the total tops out at greenTotal + openPoolCap — still bounded by
+/// PREDEPOSIT_CAP. Rounds without the constant (older controllers) and the
+/// green phase itself keep the plain cap.
+export function openPhaseCap(cap: bigint, greenTotal: bigint | undefined, openPoolCap: bigint | undefined): bigint {
+  return greenTotal !== undefined && openPoolCap !== undefined && greenTotal + openPoolCap < cap
+    ? greenTotal + openPoolCap
+    : cap
+}
+
 /// The most a wallet can still commit in the open phase — the 10-mix cap
 /// prices OPEN deposits only (contract: mixETHAmount - greenAmount + amount
-/// > OPEN_PER_WALLET), so green money never eats open headroom.
+/// > OPEN_PER_WALLET), so green money never eats open headroom. Pass the
+/// openPhaseCap as `cap` so the 500 open-pool cap bounds it too.
 export function openPhaseLimit(balance: bigint, total: bigint, cap: bigint, openPerWallet: bigint, myTotal: bigint, myGreen: bigint): bigint {
   const wallet = openPerWallet > 0n ? capHeadroom(myTotal - myGreen, openPerWallet) : balance
   return [balance, capHeadroom(total, cap), wallet].reduce((a, b) => (a < b ? a : b))

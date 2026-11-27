@@ -46,6 +46,9 @@ export interface RoundInfo {
   greenTotal: bigint | undefined
   greenPerWallet: bigint | undefined
   openPerWallet: bigint | undefined
+  /// OPEN tranche pool cap (500) of rounds that carry it; undefined on older
+  /// controllers — the open-phase headroom then follows PREDEPOSIT_CAP only.
+  openPoolCap: bigint | undefined
   greenEnd: bigint | undefined
   openEnd: bigint | undefined
   /// the whole IBCO window's length in seconds, both eras.
@@ -89,6 +92,7 @@ const EMPTY: RoundInfo = {
   detonationAt: undefined,
   detWindow: undefined,
   predepositPhase: undefined, greenTotal: undefined, greenPerWallet: undefined, openPerWallet: undefined,
+  openPoolCap: undefined,
   greenEnd: undefined, openEnd: undefined, predepositDuration: undefined,
   cooldownDuration: undefined, cooldownEnd: undefined, survivorsFrozen: undefined,
   rollSwept: undefined, survivorCount: undefined, projectedBoot: undefined,
@@ -178,12 +182,15 @@ function startRoundLoop() {
       // capital only matters before launch. Each read isolated — pre-v4
       // rounds and a mid-batch transport failure leave the field undefined.
       const dying = flatTime > 0n
-      const [cooldownDuration, survivorsFrozen, rollSwept, survivorCount, projectedBoot] = await Promise.all([
+      const [cooldownDuration, survivorsFrozen, rollSwept, survivorCount, projectedBoot, openPoolCap] = await Promise.all([
         dying ? (rpcCall(rController, controllerAbi, 'cooldownDuration') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
         dying ? (rpcCall(rStaker, stakerAbi, 'survivorsFrozen') as Promise<boolean>).catch(() => undefined) : Promise.resolve(undefined),
         dying ? (rpcCall(rStaker, stakerAbi, 'rolledSwept') as Promise<boolean>).catch(() => undefined) : Promise.resolve(undefined),
         dying ? (rpcCall(rStaker, stakerAbi, 'survivorCount') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
         Number(mode) === 0 ? (rpcCall(rController, controllerAbi, 'projectedBoot') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
+        // open-tranche pool cap: a constant older controllers lack (revert →
+        // undefined → the open-phase headroom follows PREDEPOSIT_CAP alone)
+        Number(mode) === 0 ? (rpcCall(rController, controllerAbi, 'OPEN_POOL_CAP') as Promise<bigint>).catch(() => undefined) : Promise.resolve(undefined),
       ])
       const cooldownEnd = dying && cooldownDuration !== undefined ? flatTime + cooldownDuration : undefined
       shared = {
@@ -200,6 +207,7 @@ function startRoundLoop() {
         totalPredeposit: pd?.state?.total, predepositCap: pd?.state?.cap,
         predepositPhase: pd?.state?.phase, greenTotal: pd?.state?.greenTotal,
         greenPerWallet: pd?.state?.greenPerWallet, openPerWallet: pd?.state?.openPerWallet,
+        openPoolCap,
         ...windowEnds,
         predepositDuration: windowEnds.openEnd !== undefined && pd?.state?.startTime !== undefined ? windowEnds.openEnd - pd.state.startTime : undefined,
         sine: shared.hook === rHook ? shared.sine : null,

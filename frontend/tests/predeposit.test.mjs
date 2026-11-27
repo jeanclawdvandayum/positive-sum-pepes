@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseAmountToWad, wadToExact } from '../src/lib/format.ts'
 import { MIN_BUY_INPUT } from '../src/lib/gameRules.ts'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable, trancheCutPct } from "../src/lib/predeposit.ts"
+import { capHeadroom, predepositUncapped, predepositLimit, predepositMinimum, predepositAmountAllowed, predepositProgress, predepositRemainder, ibcoPhaseAt, ibcoEnds, greenWalletHeadroom, openPhaseLimit, openPhaseCap, greenPhaseLimit, predepositEntryIbco, predepositWithdrawable, trancheCutPct } from "../src/lib/predeposit.ts"
 const cap = 500n * 10n ** 18n
 
 test('499.9999999 stays visibly below 500 and MAX preserves its exact dust remainder', () => {
@@ -143,6 +143,22 @@ test('open-phase MAX prices only open money against the 10-mix cap — green nev
   // balance and the shared round cap still clamp
   assert.equal(openPhaseLimit(mix(4), mix(200), mix(1000), openCap, mix(0), 0n), mix(4))
   assert.equal(openPhaseLimit(mix(1000), mix(998), mix(1000), openCap, mix(0), 0n), mix(2))
+})
+
+test('open-phase pooled cap: the open tranche never exceeds 500 however small green is (rules v4, 2026-11-27)', () => {
+  const pool = mix(500)
+  // green 100 final → total tops out at 600, not the shared 1000
+  assert.equal(openPhaseCap(mix(1000), mix(100), pool), mix(600))
+  // green 500 → 1000 (the shared cap still bounds it); green 900 → capped at 1000
+  assert.equal(openPhaseCap(mix(1000), mix(500), pool), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), mix(900), pool), mix(1000))
+  // rounds without the constant, or before green is final, keep the plain cap
+  assert.equal(openPhaseCap(mix(1000), mix(100), undefined), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), undefined, pool), mix(1000))
+  // a 100-green round 450 open in: 50 left of the open pool, not 450
+  const eff = openPhaseCap(mix(1000), mix(100), pool)
+  assert.equal(openPhaseLimit(mix(1000), mix(550), eff, mix(10), mix(0), 0n), mix(10))
+  assert.equal(openPhaseLimit(mix(1000), mix(550), eff, mix(1000), mix(0), 0n), mix(50))
 })
 
 test('withdrawPredeposit is offered only on rules v4+ controllers (v3 pooled rounds have no such selector)', () => {

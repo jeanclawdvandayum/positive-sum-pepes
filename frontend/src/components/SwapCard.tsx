@@ -5,7 +5,7 @@ import { usePurchaseReferral, useReferral } from './ReferralCard'
 import { purchaseReferral } from '../lib/referrals'
 import { purchaseUnits, TIME_PER_UNIT, minimumOutput, minimumBuyInput, assertTicketGuard } from '../lib/gameRules'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, predepositEntryIbco, greenPhaseLimit, openPhaseLimit } from '../lib/predeposit'
+import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, predepositEntryIbco, greenPhaseLimit, openPhaseLimit, openPhaseCap } from '../lib/predeposit'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAccount } from 'wagmi'
@@ -93,14 +93,18 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   const pdWalletCap = pdReads[0] as bigint | undefined
   const pdTotal = pdState?.total ?? round.totalPredeposit
   const pdCap = pdState?.cap ?? round.predepositCap
+  /// open phase: green is final, so the pooled total tops out at
+  /// greenTotal + OPEN_POOL_CAP on rounds that carry the constant
+  const pdOpenCap = pdCap !== undefined
+    ? openPhaseCap(pdCap, pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
   const pdUncapped = pdCap !== undefined && predepositUncapped(pdVersion, pdCap)
-  const pdRemaining = !pdUncapped && pdTotal !== undefined && pdCap !== undefined ? capHeadroom(pdTotal, pdCap) : undefined
+  const pdRemaining = !pdUncapped && pdTotal !== undefined && pdOpenCap !== undefined ? capHeadroom(pdTotal, pdOpenCap) : undefined
   const pdMax = mixBal !== undefined && pdState && pdDeposit !== undefined
     ? pdIbco
       ? pdState.phase === 0 && pdState.greenPerWallet !== undefined
         ? greenPhaseLimit(mixBal, pdState.total, pdState.cap, pdState.greenPerWallet, pdGreen)
         : pdState.phase === 1 && pdState.openPerWallet !== undefined
-          ? openPhaseLimit(mixBal, pdState.total, pdState.cap, pdState.openPerWallet, pdDeposit, pdGreen)
+          ? openPhaseLimit(mixBal, pdState.total, pdOpenCap ?? pdState.cap, pdState.openPerWallet, pdDeposit, pdGreen)
           : pdState.phase === 2 ? 0n : undefined
       : pdWalletCap !== undefined
         ? predepositLimit(mixBal, pdState.total, pdState.cap, pdWalletCap, pdDeposit, pdVersion) : undefined
@@ -426,7 +430,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
             <div
               className="h-full rounded-full bg-accent transition-[width]"
               style={{
-                width: `${(pdCap > 0n ? Math.min(100, Number(pdTotal * 10000n / pdCap) / 100) : 0)}%`,
+                width: `${((pdOpenCap ?? pdCap) > 0n ? Math.min(100, Number(pdTotal * 10000n / (pdOpenCap ?? pdCap)) / 100) : 0)}%`,
               }}
             />
           </div>
