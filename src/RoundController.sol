@@ -547,10 +547,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         if (amount > type(uint256).max - oldBoot) revert PredepositCapacityExceeded();
         uint256 sharesAfter = totalPredepositMixETH + amount;
         _validateBootstrap(oldBoot + amount, sharesAfter);
-        if (predeposits[depositor].mixETHAmount == 0) {
-            totalPredepositors++;
-            if (greenTranche) greenDepositors++;
-        }
+        if (predeposits[depositor].mixETHAmount == 0) totalPredepositors++;
+        if (greenTranche && predeposits[depositor].greenAmount == 0) greenDepositors++;
         if (greenTranche) {
             predeposits[depositor].greenAmount += amount;
             totalGreenMixETH += amount;
@@ -579,6 +577,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         dep.mixETHAmount -= mixETHAmount;
         totalGreenMixETH -= greenPart;
         totalPredepositMixETH -= mixETHAmount;
+        if (greenPart != 0 && dep.greenAmount == 0) greenDepositors--;
+        if (dep.mixETHAmount == 0) totalPredepositors--;
         mixETH.safeTransfer(msg.sender, mixETHAmount);
     }
 
