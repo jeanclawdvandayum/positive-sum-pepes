@@ -118,8 +118,9 @@ contract ZapPredepositTest is Test {
 
     function test_ZapInPredeposit_RespectsTheTotalCap() public {
         // rules v3: the open phase caps every wallet at 10 mixETH, so the
-        // pooled headroom fills through a crowd of fresh beneficiaries
-        for (uint256 i; i < 99; ++i) {
+        // pooled headroom fills through a crowd of fresh beneficiaries (the
+        // open pool itself is 500, scoopy 2026-11-27)
+        for (uint256 i; i < 49; ++i) {
             address w = makeAddr(string.concat("zap-crowd-", vm.toString(i)));
             mixETH.transfer(w, 10e18);
             vm.startPrank(w);
@@ -134,7 +135,7 @@ contract ZapPredepositTest is Test {
         zapIn.zapInPredeposit{value: 10e18}(controller, 0);
         (uint256 recorded,,) = controller.predeposits(alice);
         assertEq(recorded, 10e18);
-        assertEq(controller.totalPredepositMixETH(), 1000e18);
+        assertEq(controller.totalPredepositMixETH(), 500e18);
 
         // alice is AT her wallet cap: her wrapped wei hits it first
         // (ruling: per-wallet cap precedes the pooled cap)

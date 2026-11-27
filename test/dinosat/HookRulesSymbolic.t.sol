@@ -63,7 +63,7 @@ contract HookRulesSymbolicTest is Test {
         // Salt mined with solc 0.8.26, optimizer 200, via IR, Cancun. Changes to
         // initcode require mining a new salt; fail here rather than bypassing
         // production address validation. No mining loop runs in the proof.
-        uint256 salt = 24_570;
+        uint256 salt = 18_994;
         address candidate = address(uint160(uint256(keccak256(abi.encodePacked(
             bytes1(0xff), deployer, bytes32(salt), initHash
         )))));

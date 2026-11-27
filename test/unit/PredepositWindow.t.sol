@@ -115,17 +115,17 @@ contract PredepositWindowTest is Test {
         vm.stopPrank();
         assertEq(controller.totalPredepositMixETH(), 0, "reverted deposit counted nothing");
 
-        // top-up past the remaining pooled headroom
-        _openPooled(600e18);
+        // top-up past the remaining pooled headroom (open pool: 500)
+        _openPooled(400e18);
         mixETH.transfer(bob, 401e18);
         vm.startPrank(bob);
         mixETH.approve(address(controller), 401e18);
         // ruling: the per-wallet cap fires BEFORE the pooled cap — a
         // single over-both deposit reports WalletCapExceeded
         vm.expectRevert(RoundController.WalletCapExceeded.selector);
-        controller.predepositFor(bob, 401e18); // 401 > 10 wallet, 600+401 > 1000 pooled
+        controller.predepositFor(bob, 401e18); // 401 > 10 wallet, 400+401 > 500 open pool
         vm.stopPrank();
-        assertEq(controller.totalPredepositMixETH(), 600e18);
+        assertEq(controller.totalPredepositMixETH(), 400e18);
         (uint256 credited,,) = controller.predeposits(bob);
         assertEq(credited, 0, "reverted top-up credited nothing");
         (,,,, bool reached,,,,,,) = controller.predepositState();
@@ -204,7 +204,7 @@ contract PredepositWindowTest is Test {
     }
 
     function test_window_CapReachedAllowsNonOwnerLaunchBeforeWindowEnds() public {
-        _openPooled(990e18);
+        _openPooled(490e18);
         _deposit(alice, 10e18 - 1);
         (,,,, bool capReached,,,,,,) = controller.predepositState();
         assertFalse(capReached, "one wei short of the cap");
@@ -236,11 +236,11 @@ contract PredepositWindowTest is Test {
         vm.expectRevert(RoundController.NotFactory.selector);
         controller.seedCarry(500e18);
 
-        _carry(500e18);
+        _carry(400e18);
 
-        assertEq(controller.totalPredepositMixETH(), 500e18);
+        assertEq(controller.totalPredepositMixETH(), 400e18);
         (,,,, bool capReached, bool windowOver,,,,,) = controller.predepositState();
-        assertFalse(capReached, "sub-cap carry");
+        assertFalse(capReached, "sub-cap carry: the open pool still has room");
         assertFalse(windowOver);
         vm.prank(rando);
         vm.expectRevert(RoundController.PredepositOpen.selector);
@@ -270,13 +270,13 @@ contract PredepositWindowTest is Test {
     }
 
     function test_seedCarry_StillAcceptsPublicDepositsAfter() public {
-        _carry(600e18);
+        _carry(400e18);
         _deposit(alice, 10e18);
-        assertEq(controller.totalPredepositMixETH(), 610e18);
+        assertEq(controller.totalPredepositMixETH(), 410e18);
 
-        // fill the remaining pooled headroom exactly, then one wei reverts
-        _openPooled(390e18);
-        assertEq(controller.totalPredepositMixETH(), 1000e18);
+        // fill the remaining pooled headroom exactly (open pool 500), then one wei reverts
+        _openPooled(90e18);
+        assertEq(controller.totalPredepositMixETH(), 500e18);
         mixETH.transfer(bob, 1);
         vm.startPrank(bob);
         mixETH.approve(address(controller), 1);

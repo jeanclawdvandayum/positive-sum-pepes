@@ -72,25 +72,36 @@ contract TicketRulesV3Test is RealV4Base {
             vm.prank(address(this));
             ctl.detonate{gas: 2_000_000}();
             _exitParked(ctl, riders);
+            // the factory's exited carry lands in its purse and would be
+            // re-seeded as the next round's carry — drain it
+            vm.startPrank(address(factory));
+            mixETH.transfer(address(this), mixETH.balanceOf(address(factory)));
+            vm.stopPrank();
             vm.warp(ctl.cooldownEnd());
             PSPStaker(ctl.stakerAddress()).freezeSurvivors();
             factory.reserveSpawn(factory.currentRoundId());
             for (uint256 s; s < 3; ++s) factory.birthStep{gas: 16_000_000}();
             PSPFactory.Round memory next = factory.getRound(factory.currentRoundId());
-            // Public leg fills the pooled cap exactly; the remainder rides
-            // the factory's cap-exempt carry so the table still spans a
-            // 2,000-mix launch. Rules v3: the tester is not a round-N
+            // Public leg fills the open pool exactly (500); the remainder
+            // rides the factory's cap-exempt carry so the table still spans
+            // a 2,000-mix launch. Rules v3: the tester is not a round-N
             // survivor staker — rootless rounds are open-phase whole-way,
             // so enter the open tranche from the birth block (a green-length
             // skip would overshoot OPEN_DURATION) and fill it through
             // 10-cap beneficiary wallets.
             uint256 size = gross[i + 1];
-            uint256 cap = next.controller.PREDEPOSIT_CAP();
-            uint256 publicLeg = size > cap ? cap : size;
+            // the predecessor's floor dust (unclaimable parked-exit remainders)
+            // rides as a few wei of roll — net it out so the launch is exact
+            uint256 rollIn = next.controller.greenPoolProjected();
+            uint256 cap = next.controller.OPEN_POOL_CAP();
+            uint256 publicLeg = size - rollIn > cap ? cap : size - rollIn;
+            uint256 carryLeg = size - rollIn - publicLeg;
             _enterOpenPhase(next.controller);
             mixETH.approve(address(next.controller), type(uint256).max);
             uint256 wallets = publicLeg / 10e18;
-            riders = new address[](wallets + (publicLeg - wallets * 10e18 > 0 ? 1 : 0));
+            riders = new address[](
+                wallets + (publicLeg - wallets * 10e18 > 0 ? 1 : 0) + (carryLeg > 0 ? 1 : 0)
+            );
             for (uint256 w; w < wallets; ++w) {
                 riders[w] = makeAddr(string.concat("tr-", vm.toString(i), "-", vm.toString(w)));
                 next.controller.predepositFor(riders[w], 10e18);
@@ -100,8 +111,10 @@ contract TicketRulesV3Test is RealV4Base {
                 riders[wallets] = makeAddr(string.concat("tr-tail-", vm.toString(i)));
                 next.controller.predepositFor(riders[wallets], tail);
             }
-            uint256 carryLeg = size - publicLeg;
             if (carryLeg > 0) {
+                // the carry is the factory's own deposit: unclaimed, it
+                // parks like any share and would ride — exit it with the rest
+                riders[riders.length - 1] = address(factory);
                 mixETH.transfer(address(factory), carryLeg);
                 vm.startPrank(address(factory));
                 mixETH.approve(address(next.controller), carryLeg);
