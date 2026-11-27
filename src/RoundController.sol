@@ -107,18 +107,18 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     uint256 public totalInitialPSP; // snapshot of PSP minted at launch
     bool public predepositClosed;
 
-    /// @dev Greenlist-IBCO (rules v4, scoopy 2026-10-19): round 1 splits its
-    ///      window into GREEN (csv root, per-wallet 500/N) then OPEN
-    ///      (everyone, OPEN_PER_WALLET each), sharing the 1000 mixETH
-    ///      PREDEPOSIT_CAP. Every later round's greenlist is ONE thing: the
-    ///      PREVIOUS round's frozen survivor map (staked positions not
-    ///      exited during the post-detonation cooldown). The successor is
-    ///      born only after that map froze (factory reserveSpawn gate), so
-    ///      nobody can green-deposit and exit within the same cooldown.
-    ///      Unused green capacity rolls forward. Genesis launch executes two
-    ///      consecutive curve buys — green pool first, open pool second,
-    ///      both inside launchPooledBuy (atomic, so nobody can frontrun
-    ///      between them).
+    /// @dev Greenlist-IBCO (rules v4, scoopy 2026-10-19 / 2026-11-27): the
+    ///      window splits into GREEN (csv root, per-wallet 500/N) then OPEN
+    ///      (everyone, OPEN_PER_WALLET each, OPEN_POOL_CAP in total). Only
+    ///      the csv genesis round is a 500/500 split: every later round's
+    ///      greenlist is ONE thing: the PREVIOUS round's frozen survivor map
+    ///      (staked positions not exited during the post-detonation cooldown),
+    ///      so its green tranche is however big the roll + greenlist make it.
+    ///      The successor is born only after that map froze (factory
+    ///      reserveSpawn gate), so nobody can green-deposit and exit within
+    ///      the same cooldown. Genesis launch is ONE curve wave — the green
+    ///      pool its cheapest prefix, the open pool the segment above — both
+    ///      inside launchPooledBuy (atomic, so nobody can frontrun between).
     uint256 public immutable GREEN_DURATION; // default 1 day
     uint256 public immutable OPEN_DURATION; // default 1 day
     /// @notice Keccak Merkle root of the csv greenlist (round 1 only;
@@ -141,6 +141,10 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     /// @notice Total pooled IBCO cap for public deposits. Factory carry is
     ///         exempt from the check but counts toward the total.
     uint256 public constant PREDEPOSIT_CAP = 1000 ether;
+    /// @notice Total cap of the OPEN tranche in every round: it never takes
+    ///         more than 500 mixETH however small the green tranche is
+    ///         (scoopy 2026-11-27). Factory carry is exempt.
+    uint256 public constant OPEN_POOL_CAP = 500 ether;
     /// @notice Version 4: greenlist = round-1 csv root, then survivors only.
     uint256 public constant PREDEPOSIT_RULES_VERSION = 4;
     /// @dev Genesis pooled buy routes this share of the boot into the hook's
@@ -191,7 +195,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///      accumulates here.
     uint256 public genesisPSPSnapshot;
     /// @dev Per-tranche PSP at launch: green depositors share greenPSPSnapshot
-    ///      pro-rata, open depositors share the remainder (second buy).
+    ///      pro-rata (the curve's first, cheapest segment), open depositors
+    ///      the remainder above it.
     uint256 public greenPSPSnapshot;
     uint256 public openPSPSnapshot;
 
@@ -467,6 +472,7 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             ) {
                 revert WalletCapExceeded();
             }
+            if (totalPredepositMixETH - totalGreenMixETH + mixETHAmount > OPEN_POOL_CAP) revert CapExceeded();
         }
         if (totalPredepositMixETH + mixETHAmount > PREDEPOSIT_CAP) revert CapExceeded();
 
@@ -582,9 +588,12 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         mixETH.safeTransfer(msg.sender, mixETHAmount);
     }
 
-    /// @dev Window state, shared by launchPooledBuy and the UI.
+    /// @dev Window state, shared by launchPooledBuy and the UI. Full = the
+    ///      total cap, or — once the green window has closed — the open
+    ///      tranche at OPEN_POOL_CAP: nothing more can enter either way.
     function _capReached() internal view returns (bool) {
-        return totalPredepositMixETH >= PREDEPOSIT_CAP;
+        return totalPredepositMixETH >= PREDEPOSIT_CAP
+            || (phase() != 0 && totalPredepositMixETH - totalGreenMixETH >= OPEN_POOL_CAP);
     }
 
     /// @notice IBCO phase: 0 = green, 1 = open, 2 = over.
@@ -676,12 +685,14 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         // Boot pool = public predeposit + rolled escrow + any carry bonus (old-pot deposits).
         uint256 totalBoot = totalPredepositMixETH + carryBonusMixETH + rolledBootMix;
 
-        // TWO CONSECUTIVE GENESIS BUYS (greenlist-IBCO, same tx — nobody can
-        // frontrun between them): buy #1 = the green tranche pool, buy #2 =
-        // the open tranche. Each tranche pays the 10% pre-wave pot fee on its
-        // own boot; the PSP split is the exact curve-integral segmentation
-        // F(greenBoot) then F(totalBoot) − F(greenBoot). Rolled escrow rides
-        // the GREEN tranche: it is survivor capital, not a fresh raise.
+        // GREEN BUYS FIRST (rules v4, scoopy 2026-11-27): ONE genesis wave
+        // for the whole boot. The green tranche takes its cheapest prefix —
+        // Q(R = greenCurveBoot) on the round's own curve — and the open
+        // tranche the segment above it: F(greenBoot) then F(totalBoot) −
+        // F(greenBoot) on the same wavelength. Each tranche pays the 10%
+        // pre-wave pot fee on its own boot. The green pool is however big
+        // the greenlist + roll make it (500 only in the csv genesis round);
+        // rolled escrow rides it: survivor capital, not a fresh raise.
         uint256 greenBootRaw = totalGreenMixETH + _greenCarry() + rolledBootMix;
         // Claim denominator: the green tranche's OWN deposits (fresh green +
         // rolled). greenPSPSnapshot above already contains any carry boot —
@@ -705,13 +716,13 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             : CurveMath.computeBuyOutput(curveBoot, 0, curveConfig);
         if (initialPSP == 0) revert ZeroAmount();
 
-        // Buy #1's PSP: the integral up to the green tranche's curve boot.
-        // Buy #2's: the remainder. Each tranche's depositors share their own
-        // segment pro-rata (see _claimPredepositPSP).
+        // Green's PSP: the first segment of the round's own curve, up to the
+        // green tranche's curve boot. Open's: the remainder. Each tranche's
+        // depositors share their own segment pro-rata (see _claimPredepositPSP).
         greenPSPSnapshot = greenCurveBoot == 0
             ? 0
             : (hook.sineConfigured()
-                ? hook.sineGenesisPSP(greenCurveBoot)
+                ? hook.sineGenesisPrefixPSP(curveBoot, greenCurveBoot)
                 : CurveMath.computeBuyOutput(greenCurveBoot, 0, curveConfig));
         openPSPSnapshot = initialPSP - greenPSPSnapshot;
 

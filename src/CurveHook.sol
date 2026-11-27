@@ -991,6 +991,18 @@ contract CurveHook is BaseHook {
         return table.supplyWad(bootActual, bootActual, lam, sinePL);
     }
 
+    /// @notice Supply the SAME genesis wave (`sineGenesisPSP(boot)`) has
+    ///         minted by cumulative reserve `reserveR` — the cheapest,
+    ///         first segment of the round's curve. The green tranche claims
+    ///         this prefix at launch (rules v4, scoopy 2026-11-27); the open
+    ///         tranche the segment above it.
+    function sineGenesisPrefixPSP(uint256 boot, uint256 reserveR) external view returns (uint256) {
+        if (reserveR == 0) return 0;
+        ISineV3Math table = ISineV3Math(sineV3Table);
+        uint256 lam = table.lamAt(boot);
+        return table.supplyWad(reserveR, boot, lam, sinePL);
+    }
+
     /// @notice Marginal price at cumulative reserve R (mixETH per PSP) — UI view.
     function sinePriceAt(uint256 R) external view returns (uint256) {
         return ISineV3Math(sineV3Table).priceWad(R, sineV3.boot, sineV3.lam, sinePL);
