@@ -223,6 +223,8 @@ contract GreenlistIbcoPhases is GreenlistIbcoBase {
         assertEq(uint256(c.phase()), 2, "over (inclusive)");
 
         // no csv + no previous holders: the whole window is open-phase only
+        // (Plamen rc1 M-01: a csv genesis needs a factory with no live round)
+        _newFactory();
         PSPFactory.Round memory bare = _deployRound(csvEmpty);
         RoundController bc = bare.controller;
         assertEq(bc.GREEN_PER_WALLET(), 0, "no members: green disabled");

@@ -30,18 +30,29 @@ contract DeployGasSpread is Test {
     PSPFactory factory;
     HookDeployer hookDeployer;
 
+    address sineTable;
+
     function setUp() public {
         mixETH = new MockMixETH();
         mixETH.depositETH{value: 100_000e18}();
         poolManager = new MockPoolManager();
-        hookDeployer = new HookDeployer();
-        factory = new PSPFactory(
+        hookDeployer = new HookDeployer(); // the hook-mining spreads below use it directly
+        sineTable = address(new SineV3Math(SineV3Data.deploy()));
+        factory = _newFactory();
+    }
+
+    /// @dev Cold deployers on every call: a csv genesis needs a factory
+    ///      with no live round (Plamen rc1 M-01), so the 12-draw spread is
+    ///      measured as 12 true genesis births instead of 12 rounds stacked
+    ///      on one factory.
+    function _newFactory() internal returns (PSPFactory) {
+        return new PSPFactory(
             IPoolManager(address(poolManager)),
             IERC20(address(mixETH)),
-            hookDeployer,
+            new HookDeployer(),
             new ControllerDeployer(),
             new StakerDeployer(),
-            address(new SineV3Math(SineV3Data.deploy())),
+            sineTable,
             0,
             address(this) // deployerCutTo (CLOCK-REDESIGN §3)
         );
@@ -61,8 +72,9 @@ contract DeployGasSpread is Test {
         for (uint256 i = 0; i < 12; i++) {
             vm.roll(block.number + 7 + i);
             vm.warp(block.timestamp + 121 + i * 13);
+            PSPFactory f = _newFactory();
             uint256 g0 = gasleft();
-            (uint256 rid, address ha) = factory.deployRound(_params());
+            (uint256 rid, address ha) = f.deployRound(_params());
             uint256 g = g0 - gasleft();
             rid; ha;
             if (g < lo) lo = g;

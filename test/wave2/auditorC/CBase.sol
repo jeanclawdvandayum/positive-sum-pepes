@@ -82,6 +82,21 @@ contract CBase is Test {
         return CurveMath.singleCurve(0.001e18, 1_000_000e18, 0.0000000046e18, 0.05e18);
     }
 
+    /// @dev Plamen rc1 M-01: a csv genesis needs a factory with no live round.
+    ///      Round 1's contracts (psp1/controller1/hook1) keep their old factory.
+    function _freshFactory() internal {
+        factory = new PSPFactory(
+            IPoolManager(address(poolManager)),
+            IERC20(address(mixETH)),
+            hookDeployer,
+            controllerDeployer,
+            new StakerDeployer(),
+            address(new SineV3Math(SineV3Data.deploy())),
+            0,
+            address(this) // deployerCutTo (CLOCK-REDESIGN §3)
+        );
+    }
+
     function _deployRound1() internal {
         PSPFactory.RoundParams memory params =
             PSPFactory.RoundParams({name: "Positive Sum Pepes", symbol: "PSP", curveConfig: _curve()});

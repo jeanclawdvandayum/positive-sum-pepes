@@ -99,10 +99,12 @@ contract FableAuditPoC is RealV4Base {
     }
 
     /* ---------------------------------------------------------------
-       F3 - Owner power: reserveGenesis/deployRound carry no "current
-       round is dead" guard. The owner can birth round 2 while round 1
-       is still Active; round 1's detonate() then cannot spawn (spawn
-       chains strictly forward) and reports nextRound = 0.
+       F3 - Owner power (CLOSED by Plamen rc1 M-01): reserveGenesis and
+       deployRound used to carry no "latest round is dead" guard, so the
+       owner could birth round 2 while round 1 was still Active; round 1's
+       detonate() then could not spawn (spawn chains strictly forward) and
+       its reserve was stranded. A csv genesis is now refused while the
+       latest round lives, so the dying round chains forward normally.
        --------------------------------------------------------------- */
     function test_F3_OwnerCanBirthGenesisOverALiveRound() public {
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Active));
@@ -111,17 +113,20 @@ contract FableAuditPoC is RealV4Base {
             symbol: "PSP",
             curveConfig: CurveMath.singleCurve(0.001e18, 1_000_000e18, 0.0000000046e18, 0.05e18)
         });
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
         factory.reserveGenesis(params);
-        factory.birthRound();
-        assertEq(factory.currentRoundId(), 2, "F3: round 2 born over a live round 1");
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
+        factory.deployRound(params);
+        assertEq(factory.currentRoundId(), 1, "F3: no round born over a live round 1");
+        assertFalse(factory.reservationActive(), "F3: no residue");
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Active), "F3: round 1 still Active");
 
         skip(hook.detWindow() + 1);
         vm.recordLogs();
         controller.detonate();
-        // round 1 flattened but could not spawn (NotLatestRound is tolerated)
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Flat));
-        assertEq(factory.currentRoundId(), 2, "F3: no round 3 was spawned by round 1");
+        _birthSuccessor();
+        assertEq(factory.currentRoundId(), 2, "F3: the dying round chained forward normally");
     }
 
     /* ---------------------------------------------------------------

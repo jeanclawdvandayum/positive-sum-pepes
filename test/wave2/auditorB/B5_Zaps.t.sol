@@ -198,7 +198,9 @@ contract B5_Zaps is BBase {
 
     // ── zapInPredeposit: full predeposit flow, no leftover approval ──
     function test_B5j_zapInPredeposit() public {
-        // fresh round in Predeposit mode: deploy second round
+        // fresh round in Predeposit mode: fresh factory (Plamen rc1 M-01),
+        // then genesis
+        _freshFactory();
         PSPFactory.RoundParams memory params =
             PSPFactory.RoundParams({name: "C", symbol: "C2", curveConfig: _curve()});
         (uint256 rid,) = factory.deployRound(params);

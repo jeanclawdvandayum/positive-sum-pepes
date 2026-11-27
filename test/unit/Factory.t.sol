@@ -97,11 +97,27 @@ contract FactoryTest is Test {
     //  must fit far below a mainnet block gas limit
     // ═══════════════════════════════════════════════════════════════
 
+    function _freshFactory() internal returns (PSPFactory f) {
+        f = new PSPFactory(
+            IPoolManager(address(poolManager)),
+            IERC20(address(mixETH)),
+            new HookDeployer(),
+            new ControllerDeployer(),
+            new StakerDeployer(),
+            address(new SineV3Math(SineV3Data.deploy())),
+            0,
+            address(this)
+        );
+    }
+
     function test_Gas_ComposedContainmentAndStagedBudgets() public {
         // The release script has used reserveGenesis + three birthStep calls
         // since September 3. Mining draws remain variable; retain the original
         // 30M composed containment check, and enforce tighter per-call budgets
         // on the actual supported deployment path instead of min-of-four luck.
+        // Plamen rc1 M-01: a csv genesis can no longer be reserved on top of
+        // a live round, so every measured birth is a true genesis on its own
+        // factory (cold deployers — the conservative draw).
         string[4] memory names = ["Alpha Round", "Bravo Round", "Charlie Round", "Delta Round"];
         for (uint256 i; i < 4; i++) {
             PSPFactory.RoundParams memory params = PSPFactory.RoundParams({
@@ -109,21 +125,23 @@ contract FactoryTest is Test {
                 symbol: "PSP",
                 curveConfig: CurveMath.singleCurve(0.001e18, 1_000_000e18, 0.0000000046e18, 0.05e18)
             });
+            PSPFactory composed = _freshFactory();
             uint256 gasBefore = gasleft();
-            factory.deployRound(params);
+            composed.deployRound(params);
             uint256 gasUsed = gasBefore - gasleft();
             console.log("composed deployRound gas used:", gasUsed);
             assertLt(gasUsed, 30_000_000, "single deployRound exceeds 30M containment");
 
-            factory.reserveGenesis(params);
-            uint256 expectedRound = factory.currentRoundId() + 1;
-            factory.birthStep{gas: 10_000_000}();
-            assertEq(factory.reservationPhase(), 2);
-            factory.birthStep{gas: 10_000_000}();
-            assertEq(factory.reservationPhase(), 3);
-            factory.birthStep{gas: 2_000_000}();
-            assertEq(factory.currentRoundId(), expectedRound);
-            assertFalse(factory.reservationActive());
+            PSPFactory staged = _freshFactory();
+            staged.reserveGenesis(params);
+            uint256 expectedRound = staged.currentRoundId() + 1;
+            staged.birthStep{gas: 10_000_000}();
+            assertEq(staged.reservationPhase(), 2);
+            staged.birthStep{gas: 10_000_000}();
+            assertEq(staged.reservationPhase(), 3);
+            staged.birthStep{gas: 2_000_000}();
+            assertEq(staged.currentRoundId(), expectedRound);
+            assertFalse(staged.reservationActive());
         }
     }
 

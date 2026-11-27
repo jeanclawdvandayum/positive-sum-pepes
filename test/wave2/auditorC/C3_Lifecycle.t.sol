@@ -48,51 +48,38 @@ contract C3_Lifecycle is CBase {
         assertLe(s, limit, string.concat(what, " exceeds EIP-170"));
     }
 
-    /// C-2 (finding): the owner can deployRound a PARALLEL round mid-life of
-    /// round 1. The new round becomes current; the old round's finalize-spawn
-    /// then fails NotLatestRound forever. This is the only round-chaining
-    /// corruption path (no other way to make two rounds "live"), and it needs
-    /// owner action - but the factory then offers no reconciliation: the old
-    /// round's reserve is stranded and its successor never spawns.
+    /// C-2 (finding, CLOSED by Plamen rc1 M-01): the owner could deployRound a
+    /// PARALLEL round mid-life of round 1. The new round became current; the
+    /// old round's finalize-spawn then failed NotLatestRound forever,
+    /// stranding its reserve. A csv genesis now needs the latest round dead
+    /// (and frozen with nobody left to roll), so the parallel game is
+    /// refused and the dying round chains forward normally.
     function test_C3_ParallelRoundBricksOldChain() public {
         _launchRound1();
         vm.warp(hook1.detonationAt() + 1); // clock dead, detonate armed
 
-        // owner sidesteps the chain and opens a parallel game
+        // the owner cannot sidestep the chain and open a parallel game
         vm.startPrank(address(factory.owner()));
         PSPFactory.RoundParams memory p = PSPFactory.RoundParams({
             name: "Parallel Game",
             symbol: "PAR",
             curveConfig: _curve()
         });
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
         factory.deployRound(p);
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
+        factory.reserveGenesis(p);
         vm.stopPrank();
-        assertEq(factory.currentRoundId(), 2, "parallel round became current");
+        assertEq(factory.currentRoundId(), 1, "no parallel round became current");
+        assertFalse(factory.reservationActive(), "refused reservation leaves no residue");
 
-        // the dying round can never hand off now: a parallel round is
-        // current, so the composed spawn leg bounces NotLatestRound.
-        // detonate TOLERATES that (2026-09-03 cap-resilience: on per-tx
-        // capped chains the composed spawn can exceed the cap): the round
-        // still flattens, opens every lock and marks itself destroyed, and
-        // the event carries nextRound = address(0).
-        uint256 reserveLocked = mixETH.balanceOf(address(hook1));
-        vm.prank(rando);
-        vm.expectEmit(true, true, true, false, address(controller1)); // ignore pot data
-        emit RoundController.Detonated(rando, 0, address(0));
-        controller1.detonate();
-
-        assertTrue(factory.getRound(1).destroyed, "round destroyed despite spawn failure");
+        // the dying round hands off normally instead of stranding its reserve
+        // (rules v4 chain: detonate → cooldown end → freeze → spawn → birth)
+        _detonateRound1();
+        assertTrue(factory.getRound(1).destroyed, "round destroyed");
         assertEq(uint8(hook1.mode()), uint8(CurveHook.Mode.Flat), "curve flattened");
         assertGt(controller1.flatTime(), 0, "flatTime stamped");
-        assertEq(factory.reservationActive(), false, "no stray reservation");
-        assertEq(mixETH.balanceOf(address(hook1)), reserveLocked, "old reserve stranded");
-        vm.prank(rando);
-        vm.expectRevert(PSPFactory.NotLatestRound.selector);
-        factory.reserveSpawn(1);
-        vm.prank(rando);
-        vm.expectRevert(PSPFactory.NotLatestRound.selector);
-        factory.spawnNextRound(1);
-
+        assertEq(factory.currentRoundId(), 2, "successor chained from the dying round");
         assertFalse(factory.getRound(2).destroyed);
     }
 

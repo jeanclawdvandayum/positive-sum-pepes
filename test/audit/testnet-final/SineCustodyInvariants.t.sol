@@ -96,9 +96,11 @@ contract SineCustodyInvariants is CBase {
         mix = IERC20(address(mixETH));
         seller = new SellSwapper(IPoolManager(address(poolManager)), mix);
 
-        // Deploy a SINE round (the live Base-Sepolia flavor) as round 2 —
+        // Deploy a SINE round (the live Base-Sepolia flavor) on a fresh
+        // factory (Plamen rc1 M-01: a csv genesis needs no live round) —
         // rules v3: a csv greenlist of the traders carries the whole boot
         // (500/N = 250 each) through the GREEN window right after birth.
+        _freshFactory();
         vm.prank(address(this));
         factory.configureSineV3(75_000_000_000_000);
         address[] memory csv = new address[](2);

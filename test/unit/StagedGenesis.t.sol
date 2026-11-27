@@ -135,10 +135,11 @@ contract StagedGenesisTest is Test {
         assertTrue(factory.referralRegistryOf(1) != address(0), "registry born");
         assertGt(c.OPEN_DURATION(), 0, "timings landed");
 
-        // no leftover state blocks the next reservation
+        // a csv genesis on a live round is refused and leaves no residue
+        // (Plamen rc1 M-01; previously "re-reservable after birth")
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
         factory.reserveGenesis(_params());
-        assertTrue(factory.reservationActive(), "re-reservable after birth");
-        factory.voidReservation();
+        assertFalse(factory.reservationActive(), "refused reservation leaves no residue");
     }
 
     /// Every leg stays far under the tightest per-tx cap we target (Base

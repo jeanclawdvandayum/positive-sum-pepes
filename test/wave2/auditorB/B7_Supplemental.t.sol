@@ -50,7 +50,9 @@ contract B7_Supplemental is BBase {
         z[1] = CurveMath.Zone({startSupply: 1e25, endSupply: type(uint256).max, rate: 0, isExponential: true});
         bad.zones = z;
 
-        // factory accepts it (controller constructor validate() passes)
+        // factory accepts it (controller constructor validate() passes);
+        // fresh factory: a csv genesis needs no live round (Plamen rc1 M-01)
+        _freshFactory();
         PSPFactory.RoundParams memory params =
             PSPFactory.RoundParams({name: "BAD", symbol: "BAD", curveConfig: bad});
         (uint256 roundId,) = factory.deployRound(params);

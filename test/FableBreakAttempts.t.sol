@@ -246,21 +246,24 @@ contract FableBreakAttempts is RealV4Base {
 
     // ───────────────────────── family B: brick attempts ─────────────────────────
 
-    /// B1: an owner reservation pending at detonation must not stop the
-    /// round from dying, and the loop must be recoverable afterwards.
+    /// B1: an owner genesis can no longer be reserved on a live round
+    /// (Plamen rc1 M-01 — surviving capital always rolls), so no owner
+    /// reservation can straddle a detonation; death and the recovery loop
+    /// must still work afterwards.
     function test_B1_DetonateWithPendingReservationThenRecover() public {
+        vm.expectRevert(PSPFactory.RoundNotDestroyed.selector);
         factory.reserveGenesis(PSPFactory.RoundParams({
             name: "X", symbol: "X",
             curveConfig: CurveMath.singleCurve(0.001e18, 1_000_000e18, 0.0000000046e18, 0.05e18)
         }));
+        assertFalse(factory.reservationActive());
         vm.warp(hook.detonationAt());
         controller.detonate();
         assertEq(uint8(hook.mode()), uint8(CurveHook.Mode.Flat));
         assertEq(factory.currentRoundId(), 1, "spawn bounced on ReservationActive");
-        // recovery: void the pending reservation; round-1 exits work during
-        // the cooldown window (claims mint NFTs until the survivors freeze;
-        // after the freeze they roll into the successor — SurvivorGreenlist)
-        factory.voidReservation();
+        // recovery: round-1 exits work during the cooldown window (claims
+        // mint NFTs until the survivors freeze; after the freeze they roll
+        // into the successor — SurvivorGreenlist)
         vm.prank(bob); controller.claimPredepositPSP();
         uint256 id = staker.primaryOf(bob);
         vm.prank(bob); staker.withdraw(id);

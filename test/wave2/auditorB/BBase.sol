@@ -48,15 +48,20 @@ abstract contract BBase is Test {
         return CurveMath.singleCurve(0.001e18, 1_000_000e18, 0.0000000046e18, 0.05e18);
     }
 
-    function setUp() public virtual {
-        mixETH = new MockMixETH();
-        mixETH.depositETH{value: 1_000_000e18}();
-        poolManager = new PoolManager(address(this)); // REAL v4-core PM
+    /// @dev Plamen rc1 M-01: a csv genesis needs a factory with no live round.
+    function _freshFactory() internal {
         factory = new PSPFactory(
             IPoolManager(address(poolManager)), IERC20(address(mixETH)), new HookDeployer(), new ControllerDeployer(), new StakerDeployer()
         , address(new SineV3Math(SineV3Data.deploy())), 0,
             address(this) // deployerCutTo (CLOCK-REDESIGN §3)
         );
+    }
+
+    function setUp() public virtual {
+        mixETH = new MockMixETH();
+        mixETH.depositETH{value: 1_000_000e18}();
+        poolManager = new PoolManager(address(this)); // REAL v4-core PM
+        _freshFactory();
         // Greenlist-IBCO (rules v3): round 1 carries a csv greenlist of
         // the harness depositors so the boot can ride the GREEN window
         // (500/N each — 250 for the pair, far above every boot used here);
