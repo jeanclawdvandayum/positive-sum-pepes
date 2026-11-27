@@ -16,7 +16,8 @@ rules; the test suite and GATE-LOG are the evidence, not this text.
 | --- | --- |
 | Green window | 1 day (survivor greenlist of the previous round; round 1 only with an optional csv root; no greenlist = the whole window is open) |
 | Open window | 1 day |
-| Green tranche | 500 mixETH total, `500 / survivorCount` mixETH per greenlisted wallet |
+| Green tranche | Buys FIRST: the cheapest segment of the round's own curve, up to the supply the full boot's wave has minted at the green reserve. Only the csv genesis round is a 500 / 500 split (`500 / entries` per wallet); later rounds take the roll (uncapped) plus `500 / survivorCount` per survivor — however big the roll + greenlist make it |
+| Open tranche | 500 mixETH total (`OPEN_POOL_CAP`) in every round, whatever the green tranche's size; it takes the curve segment above the green prefix. A full open tranche after the green window makes the launch permissionless, like the total cap |
 | IBCO total cap | 1000 mixETH (`PREDEPOSIT_CAP` constant; the factory's rolled-boot carry is exempt from the check but counts toward the total) |
 | Open-phase wallet cap | 10 mixETH per wallet (controller default; the factory passes 0 = default for every round, so the packed wallet-cap slot is unused) |
 | Cooldown after detonation | 1 day (`PSP_COOLDOWN_SEC`; 0 = none); exits stay open, then `freezeSurvivors()` |
@@ -26,7 +27,7 @@ rules; the test suite and GATE-LOG are the evidence, not this text.
 
 The controller reports predeposit rules version 4 (version 3 added the green window and the csv greenlist; version 4 makes the greenlist the previous round's frozen survivors and adds the roll). The UI treats a zero total cap as unlimited only for version 2 rounds. Older rounds keep their cap checks and their single predeposit window.
 
-A large deposit cannot open the public launch early. Public launch becomes available after the window expires. Existing deposit behavior remains: deposits can continue until launch closes the pool.
+A large deposit cannot open the public launch early. Public launch becomes available after the window expires, or once nothing more can enter: the 1000 cap, or the open tranche full after the green window closed. Existing deposit behavior remains: deposits can continue until launch closes the pool.
 
 The default protocol has public deposits and no wallet whitelist. Every wallet can deposit up to the open-phase wallet cap; the green phase only accepts the previous round's frozen survivors (plus an optional round-1 csv list). Only a controller built outside the factory can choose a different open-phase cap.
 
@@ -233,12 +234,15 @@ entitlement follows the buyer. On the successor, rolled capital is a
 green-tranche deposit like any other: the share is
 `greenPSPSnapshot × entitlement / (fresh green + rolled boot)`, claimed
 lazily through the ordinary `claimPredepositPSP` exactly once, which counts
-the wallet's return in the factory's `survivedRounds` ledger. Rolled boot
-pays the same genesis pot fee as every other deposit and buys in the first
-(cheapest) curve segment; it is uncapped (a conversion, not a raise) and
-never counts toward `PREDEPOSIT_CAP` — the cap and the launch trigger key off
-fresh deposits only. Rolled wallets get capital, not membership: the
-greenlist is still exactly the frozen survivor map.
+the `survivedRounds` ledger. The whole green tranche — rolled boot
+and fresh green alike — pays the same genesis pot fee as every other
+deposit and buys first, in the cheapest curve segment: the supply the full
+boot's wave has minted at the green reserve (`sineGenesisPrefixPSP`); the
+open tranche takes the segment above it. Rolled boot is uncapped (a
+conversion, not a raise) and never counts toward `PREDEPOSIT_CAP` — the
+cap and the launch trigger key off fresh deposits only. Rolled wallets
+get capital, not membership: the greenlist is still exactly the frozen
+survivor map.
 
 **Roll-through.** Capital that rode into round N and was never claimed there
 does not strand when round N dies: it is part of the wallet's parked share in

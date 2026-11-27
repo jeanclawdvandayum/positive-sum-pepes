@@ -6,8 +6,12 @@ spec: `docs/FINAL-SPEC.md` ("Survivor greenlist and auto-roll", "What rides").
   -> `launchPooledBuy`. The green phase only exists when the round has a
   greenlist: round 1 via an optional `PSP_GREEN_CSV` Merkle root, every later
   round via the frozen survivor map of its predecessor. Without a greenlist the
-  whole window is open. Green tranche: 500 mixETH total, `GREEN_PER_WALLET =
-  500 ether / survivorCount`, open phase per wallet = `PSP_WALLET_CAP_MIX`.
+  whole window is open. Green tranche: 500 mixETH in the csv genesis round
+  only (`GREEN_PER_WALLET = 500 ether / entries`); later rounds it is however
+  big the roll + greenlist make it. It buys FIRST — the cheapest prefix of
+  the round's own wave (`sineGenesisPrefixPSP`, scoopy 2026-11-27) — and the
+  open tranche (always ≤ `OPEN_POOL_CAP` = 500) the segment above it. Open
+  phase per wallet = `PSP_WALLET_CAP_MIX`.
 - **Death is no longer one tx:** `detonate()` flattens the curve, opens every
   lock and starts `COOLDOWN_DURATION` (factory `cooldownWindowSec`; 0 = none).
   Stakers keep exiting during the cooldown (that is the opt-out). After it
