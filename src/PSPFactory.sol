@@ -40,7 +40,7 @@ contract PSPFactory is Ownable2Step {
 
     event RoundDeployed(uint256 indexed roundId, address token, address controller, address hook, address staker);
     event ETHCarried(uint256 indexed fromRound, uint256 indexed toRound, uint256 mixETHAmount);
-    event HtmlUpdated();
+    event HtmlUpdated(bytes32 indexed contentHash);
 
     struct Round {
         PSPToken token;
@@ -193,7 +193,7 @@ contract PSPFactory is Ownable2Step {
 
     function setHtml(string calldata h) external onlyOwner {
         _html = h;
-        emit HtmlUpdated();
+        emit HtmlUpdated(keccak256(bytes(h)));
     }
 
     function html() external view returns (string memory) {
@@ -305,6 +305,7 @@ contract PSPFactory is Ownable2Step {
     error ReservationActive();
     error WindowTooShort(); // open-phase window under 60s
     error SurvivorsNotFrozen(); // rules v4: rebirth requires staker.freezeSurvivors past cooldown
+    error SurvivorsMustRoll(); // rules v4: a csv genesis cannot displace a frozen survivor set (Plamen rc1 M-01)
     error NoReservation();
     error ReservationStale();
     error PredictMismatch();
@@ -429,6 +430,7 @@ contract PSPFactory is Ownable2Step {
     /// @dev Prediction + bounded mining. No contracts are created here.
     function _reserve(uint128 fromRoundId, string memory name, string memory symbol) internal {
         if (reservation.active) revert ReservationActive();
+        if (fromRoundId == 0) _requireGenesisAllowed();
         uint256 newRoundId = currentRoundId + 1;
 
         CurveMath.CurveConfig memory cfg = gameCurve;
@@ -490,7 +492,7 @@ contract PSPFactory is Ownable2Step {
             controller: controller,
             hook: hook,
             contextHash: keccak256(
-                abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, greenRootC, greenCountC, cooldownWindowSec)
+                abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, greenRootC, greenCountC, cooldownWindowSec, openWindowSec)
             ),
             greenRoot: greenRootC,
             greenCount: greenCountC,
@@ -523,6 +525,20 @@ contract PSPFactory is Ownable2Step {
         }
     }
 
+    /// @dev Rules v4: surviving capital always rolls into the successor's
+    ///      green tranche (no opt-in), so a csv-greenlist genesis — which
+    ///      carries no roll link — may only be reserved while no round
+    ///      exists or after the latest round died with nobody left to roll
+    ///      (Plamen rc1 M-01).
+    function _requireGenesisAllowed() internal view {
+        Round storage latest = rounds[currentRoundId];
+        if (address(latest.token) == address(0)) return;
+        if (!latest.destroyed) revert RoundNotDestroyed();
+        PSPStaker staker = PSPStaker(latest.controller.stakerAddress());
+        if (!staker.survivorsFrozen()) revert SurvivorsNotFrozen();
+        if (staker.survivorCount() != 0) revert SurvivorsMustRoll();
+    }
+
     /// @dev Birth phase 1: token + controller (+ staker in the controller's
     ///      constructor). Deterministic — committed salts, zero mining.
     function _birthContracts() internal {
@@ -530,7 +546,7 @@ contract PSPFactory is Ownable2Step {
         CurveMath.CurveConfig memory cfg = _configWithTimings();
         if (
             keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec)
+                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec, openWindowSec)
             ) != r.contextHash
         ) {
             revert ReservationStale();
@@ -622,7 +638,7 @@ contract PSPFactory is Ownable2Step {
         CurveMath.CurveConfig memory cfg = _configWithTimings();
         if (
             keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec)
+                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec, openWindowSec)
             ) != r.contextHash
         ) {
             revert ReservationStale();
