@@ -429,7 +429,7 @@ contract PSPStaker is ReentrancyGuard {
     /// receiver callback. The shared guard prevents nested financial/transfer
     /// writes; rejection rolls back all effects, including approval clearing.
     function _transfer(address from, address to, uint256 tokenId) private {
-        if (to == address(0) || to == address(this)) revert BadNftTransfer();
+        if (to == address(0) || to == address(this) || to == address(controller)) revert BadNftTransfer();
         address o = _ownerOf[tokenId];
         if (o == address(0) || o != from) revert NotNftOwner();
         if (msg.sender != from && !_operator[from][msg.sender] && _tokenApproval[tokenId] != msg.sender) {
@@ -442,7 +442,7 @@ contract PSPStaker is ReentrancyGuard {
         // ledger (wallet-keyed, paid once per wallet): a husk transfer must
         // not move it, or the buyer could claim capital the seller already
         // took. Until then the NFT is the live position and carries its roll.
-        if (!rolledSwept) {
+        if (!rolledSwept && from != to) {
             bool fromSole = _stakedByOwner[from] == principal;
             bool toEmpty = _stakedByOwner[to] == 0;
             _stakedByOwner[from] -= principal;
@@ -835,7 +835,7 @@ contract PSPStaker is ReentrancyGuard {
     function stakeFor(address user, uint256 pepeId, uint256 amount) external nonReentrant {
         _requireAlive();
         if (amount == 0) revert ZeroAmount();
-        if (_ownerOf[pepeId] != user) revert NotNftOwner();
+        if (_ownerOf[pepeId] == address(0) || _ownerOf[pepeId] != user) revert NotNftOwner();
         _stake(user, pepeId, amount);
     }
 
