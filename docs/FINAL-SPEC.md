@@ -91,6 +91,8 @@ The purchase routes the interfaces use carry an optional ticket-intent guard: a 
 
 The ideal 2,500x comparison is the full-board first prize divided by one ticket's gross qualifying amount at the same pot. Integer ceiling and payout rounding make the actual same-pot ratio no greater than 2,500. Dust amounts can differ substantially. Later pot growth changes that comparison again. It is not a probability or a guaranteed return.
 
+The pot is a last-mover prize. That is the accepted design (2026-11-28). Seats pay by position only: what a seat paid in and how long it was held never enter the payout, so a wallet that takes the whole board late with ten tickets, each one ten-thousandth of the pot, claims the entire pot. The counter-window is the clock. A ticket moves detonation 69 seconds later, within the maximum active clock, so a ten-ticket sweep leaves 11 minutes 30 seconds for later buyers to take every seat back with ten tickets of their own, and a single ticket leaves 69 seconds. The same rule lets anyone hold a round open with one minimum buy every 69 seconds. Earlier ticket holders lose the prize, not principal: their PSP sells on the curve before detonation and redeems at the flat price after it.
+
 ## lePSP
 
 lePSP means locked earning PSP. It names the PSP principal held in a Pepe NFT position. This is a display name for the existing position, not a new ERC-20 token. Deposit inputs, withdrawals and unlocked balances still use PSP. NFT transfer and fee rights stay unchanged.
