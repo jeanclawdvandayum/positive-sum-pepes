@@ -45,7 +45,8 @@ a finding that has since been fixed, or the PoC's own arithmetic that assumed th
   mixETH open deposit returns 7.758 at flat in a 250/100 round, because the open tranche now buys the dearer
   segment.
 - M-01 (owner vector), 3: `RoundNotDestroyed`, `SurvivorsMustRoll`, and `HtmlUpdated` now carries a content hash.
-- L-01 (ghost survivors), 5: `NotNftOwner`.
+- L-01 (ghost survivors), 6: every H04 PoC now reverts `NotNftOwner()` (`0x4b64ae47`), two of them where the PoC
+  expected `ERC20InvalidReceiver(address)` further along the same call.
 
 The 46 that pass include the M-04 ladder-pot PoCs (`PocFlatVsMarginal`), the curve-math differentials and the
 sine phase fixtures.
