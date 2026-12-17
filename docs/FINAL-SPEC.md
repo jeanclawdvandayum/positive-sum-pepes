@@ -1,4 +1,4 @@
-# Final spec — sine rules v3, predeposit rules v4 (rc1, 2026-11-25)
+# Final spec — sine rules v3, predeposit rules v4 (rc1, 2026-12-17)
 
 These rules apply to fresh deployments. Existing contracts retain their deployed rules.
 
@@ -7,17 +7,23 @@ resolved (GATE-LOG 2026-09-15 "REVIEW FIXES + MONOTONE NUMERICAL CORE"; fresh-ey
 reviews 09-16 and 09-18; live Base Sepolia deployments followed on 09-23 and
 09-25). Predeposit rules v4 adds the green and open windows, the survivor
 greenlist and the opt-out auto-roll; the rc1 audit fixed A-F1 (post-sweep husk
-transfers carry fees only, see TODO-SEPOLIA). This document describes intended
+transfers carry fees only, see TODO-SEPOLIA), and the Plamen rc1 audit's
+dispositions landed (green buys first, the csv genesis cannot displace the
+roll). **2026-12-17 (scoopy): the initial IBCO has no whitelist** — one open
+pool, 1000 mixETH cap, seven-day window, cap or window whichever is first.
+The greenlist exists for one thing: the previous round's surviving pepes,
+whose capital rolls into the next round's green tranche (the first buy) unless
+they exit during the one-day cooldown. This document describes intended
 rules; the test suite and GATE-LOG are the evidence, not this text.
 
 ## Timing and deposits
 
 | Setting | Default |
 | --- | --- |
-| Green window | 1 day (survivor greenlist of the previous round; round 1 only with an optional csv root; no greenlist = the whole window is open) |
-| Open window | 1 day |
-| Green tranche | Buys FIRST: the cheapest segment of the round's own curve, up to the supply the full boot's wave has minted at the green reserve. Only the csv genesis round is a 500 / 500 split (`500 / entries` per wallet); later rounds take the roll (uncapped) plus `500 / survivorCount` per survivor — however big the roll + greenlist make it |
-| Open tranche | 500 mixETH total (`OPEN_POOL_CAP`) in every round, whatever the green tranche's size; it takes the curve segment above the green prefix. A full open tranche after the green window makes the launch permissionless, like the total cap |
+| Green window | 1 day (only the previous round's frozen survivors; no greenlist = no green phase) |
+| Open window | Initial IBCO: 7 days (`genesisOpenWindowSec`). Every rebirth: 1 day (`openWindowSec`). Launch is permissionless at the window's end or the cap, whichever is first |
+| Green tranche | Rebirths only. Buys FIRST: the cheapest segment of the round's own curve, up to the supply the full boot's wave has minted at the green reserve. The roll (uncapped) plus `500 / survivorCount` per survivor — however big the roll + greenlist make it |
+| Open tranche | Initial IBCO: the whole pool, 1000 mixETH, no whitelist and no green phase. Rebirths: 500 mixETH total (`OPEN_POOL_CAP`), whatever the green tranche's size; it takes the curve segment above the green prefix. A full open tranche after the green window makes the launch permissionless, like the total cap |
 | IBCO total cap | 1000 mixETH (`PREDEPOSIT_CAP` constant; the factory's rolled-boot carry is exempt from the check but counts toward the total) |
 | Open-phase wallet cap | 10 mixETH per wallet (controller default; the factory passes 0 = default for every round, so the packed wallet-cap slot is unused) |
 | Cooldown after detonation | 1 day (`PSP_COOLDOWN_SEC`; 0 = none); exits stay open, then `freezeSurvivors()` |
@@ -27,11 +33,11 @@ rules; the test suite and GATE-LOG are the evidence, not this text.
 
 The controller reports predeposit rules version 4 (version 3 added the green window and the csv greenlist; version 4 makes the greenlist the previous round's frozen survivors and adds the roll). The UI treats a zero total cap as unlimited only for version 2 rounds. Older rounds keep their cap checks and their single predeposit window.
 
-A large deposit cannot open the public launch early. Public launch becomes available after the window expires, or once nothing more can enter: the 1000 cap, or the open tranche full after the green window closed. Existing deposit behavior remains: deposits can continue until launch closes the pool.
+Public launch becomes available after the window expires, or once nothing more can enter — the 1000 cap, or a rebirth's open tranche full after its green window closed — whichever happens first. Anyone may launch; a cap that fills in one block simply ends the window early. Existing deposit behavior remains: deposits can continue until launch closes the pool.
 
-The default protocol has public deposits and no wallet whitelist. Every wallet can deposit up to the open-phase wallet cap; the green phase only accepts the previous round's frozen survivors (plus an optional round-1 csv list). Only a controller built outside the factory can choose a different open-phase cap.
+The default protocol has public deposits and no wallet whitelist. Every wallet can deposit up to the open-phase wallet cap; the green phase only accepts the previous round's frozen survivors. (The contracts still accept a csv Merkle root for a round-1 greenlist; no deploy script sets one — `PSP_GREEN_CSV` is retired.) Only a controller built outside the factory can choose a different open-phase cap.
 
-Constructor timing overrides remain available. The fields are green duration, open duration, withdrawal duration, maximum active clock and optional wallet cap (the factory does not forward the wallet cap to controllers; see the table). Successor rounds inherit the profile. Their predeposit window starts at final wiring, even after a delayed respawn.
+Constructor timing overrides remain available. The fields are green duration, withdrawal duration, maximum active clock and optional wallet cap (the factory does not forward the wallet cap to controllers; see the table). The open window always follows the factory's two knobs, on every profile. Successor rounds inherit the profile. Their predeposit window starts at final wiring, even after a delayed respawn.
 
 The withdrawal engine keeps its six steps. Each default epoch lasts 4 days and 16 hours. The actual wait is about 23 days and 8 hours to 28 days, depending on the request time. Detonation still opens every lock.
 
@@ -135,16 +141,19 @@ final — later withdrawals do not remove membership.
 
 ### Survivors are the greenlist
 
-A round's greenlist is:
+The greenlist is for all surviving pepes and nothing else:
 
-- **Round 1:** the csv Merkle root (unchanged).
+- **Round 1 (the initial IBCO):** no greenlist. One open pool capped at
+  `PREDEPOSIT_CAP` (1000 mixETH), open for `genesisOpenWindowSec` (7 days) —
+  cap or window, whichever is first (scoopy, 2026-12-17). No deploy path sets a
+  whitelist.
 - **Every later round:** exactly the previous round's frozen survivor map. No
   csv, no proofs — green deposits pass an empty proof array. A csv set for a
   rebirth is ignored.
 
-`GREEN_PER_WALLET` remains `500 mixETH / N`, with N = csv entries (round 1) or
-the frozen survivor count (later rounds). Zero survivors mean no green phase —
-the whole window is open.
+`GREEN_PER_WALLET` is `500 mixETH / N`, with N = the frozen survivor count.
+Zero survivors mean no green phase — the successor is one open pool of 1000
+again, on the rebirth window (`openWindowSec`).
 
 Membership tracks **live positions**, not token balances: a claimed-and-parked
 genesis share counts (it is a staked position); loose PSP never staked does

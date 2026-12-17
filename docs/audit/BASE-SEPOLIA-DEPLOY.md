@@ -26,8 +26,9 @@ node scripts/deployment/base-sepolia.mjs --dry-run
 
 | Setting | Default |
 |---|---|
-| Green predeposit window (`PSP_GREEN_SEC`) | 86,400 seconds, 24 hours |
-| Open predeposit window (`PSP_OPEN_SEC`) | 86,400 seconds, 24 hours |
+| Initial IBCO window (`PSP_GENESIS_OPEN_SEC`) | 604,800 seconds, 7 days — round 1 is one open pool, no whitelist, capped at 1,000 mixETH; cap or window, whichever is first |
+| Green predeposit window (`PSP_GREEN_SEC`) | 86,400 seconds, 24 hours (rebirths only: the previous round's survivors) |
+| Open predeposit window (`PSP_OPEN_SEC`) | 86,400 seconds, 24 hours (rebirths; their open tranche caps at 500 mixETH) |
 | Withdrawal vest (`PSP_VEST_SEC`) | 2,419,200 seconds, 28 days |
 | Post-detonation cooldown (`PSP_COOLDOWN_SEC`) | 86,400 seconds, 24 hours |
 | Detonation window (`PSP_DET_SEC`) | 248,660 seconds |
@@ -40,8 +41,11 @@ node scripts/deployment/base-sepolia.mjs --dry-run
 
 Sine parameters also come from `example.env` (`PSP_SINE_PL`, wei per PSP at
 launch). Timing fields use seconds and the sine price/reserve inputs use wei/WAD.
-Round 1 may take an optional csv greenlist (`PSP_GREEN_CSV`); every later round's
-greenlist is the previous round's frozen survivor map, no operator action.
+Round 1 has no whitelist and no green phase. `PSP_GREEN_CSV` is retired: the
+deploy script reverts and the runner throws when it is set. Every later
+round's greenlist is the previous round's frozen survivor map, no operator
+action; surviving capital that is not exited during the 1-day cooldown rolls
+into that green tranche (the first buy) at the successor's launch.
 `PSP_DEPLOYER_CUT_TO` optionally sets the immutable fee recipient. Its default
 is the broadcaster.
 
@@ -77,6 +81,47 @@ Factory-derived addresses take precedence over simulation predictions.
 and runtime matches. It uses no explorer API key. The factory's embedded HTML
 is the read-only deployment record from `script/testnet-status.html`. The current
 keeper remains disabled.
+
+## Accepted design calls and open items (Plamen rc1 audit)
+
+Recorded here because the deployment checklist must carry them. Rulings are
+scoopy's (2026-11-27/28); the 2026-12-17 pass re-decided the skipped lows with
+a bias for simplicity and security. Report and PoCs:
+`audits/2026-11-27-rc1-plamen-scan/`.
+
+Accepted as design, no code change:
+
+- **M-02** mixETH is a plain ERC-20 for the curve (nominal amounts, no
+  fee-on-transfer). The deploy scripts now refuse a quote token whose
+  `decimals()` is not 18 (L-13/L-16, deploy-time probe in
+  `DeploymentSupport._validateFactory`).
+- **M-03** the 10 % IBCO levy applies to rolled capital too; the opt-out is
+  an exit before the successor's launch.
+- **M-04** the ladder pot is a documented last-mover prize (FINAL-SPEC).
+- **L-12** a full pool launches at once: the initial IBCO is "cap or window,
+  whichever happens first" by ruling (2026-12-17); a withdrawal after the cap
+  was reached simply reopens deposits until launch.
+- **L-07** the roll opt-out lasts from detonation to the successor's launch
+  (cooldown, then the successor's green and open windows). Production runs a
+  one-day cooldown (`PSP_COOLDOWN_SEC` = 86400); the knob exists for soaks.
+- **L-05** mixETH donated to the factory becomes unowned carry that boots the
+  next round; donations are gifts.
+- **L-06** fees that arrive while no stake has weight go to the next staker.
+- **L-02, L-03, L-10** the zap helpers take a caller-supplied pool and the
+  hook's attribution is router-supplied; operators are full-power grants. The
+  shipped UI is mixETH-only and builds every swap itself.
+- **L-17 to L-21** referral, names, event and stray-asset edge cases: ledger-
+  bounded, no fund impact. (L-23's dead `seatMix` code is already gone.)
+
+Open before mainnet (not testnet blockers):
+
+- **L-14 / L-15** the ETH zap legs call `depositETH` / `redeemETH` on the
+  quote token and the zap-out ETH leg has no ETH-denominated slippage. A
+  production mixETH that lacks those functions needs an adapter (or the UI
+  stays mixETH-only).
+- **L-22** parked-share and rolled-entitlement views recurse through every
+  previous round; claims stop working after roughly 510 consecutive rolled
+  rounds. Needs a flattened entitlement stored at sweep time.
 
 ## Round transition (predeposit rules v4)
 

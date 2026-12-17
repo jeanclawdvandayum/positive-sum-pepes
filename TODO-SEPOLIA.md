@@ -3,6 +3,16 @@
 End-to-end checklist for shipping a playtest round of PSP. Work top to
 bottom; every box is a verifiable step.
 
+**2026-12-17 RC1 (scoopy: the initial IBCO needs no whitelist).** Round 1 is
+ONE open pool: 1000 mixETH cap, 7-day window (`PSP_GENESIS_OPEN_SEC`, runner
+default 604800), cap or window whichever is first. The greenlist is only the
+previous round's surviving pepes: after a 1-day cooldown (`PSP_COOLDOWN_SEC`)
+their capital rolls into the successor's green tranche (the first buy) unless
+they exit; the successor's open tranche keeps its 500 cap and 1-day window
+(`PSP_OPEN_SEC`), its green window 1 day (`PSP_GREEN_SEC`). `PSP_GREEN_CSV`
+and `PSP_PREDEPOSIT_SEC` and the five old `PSP_SINE_*` shape knobs are
+retired (the deploy script reverts, the runner throws).
+
 **2026-11-25 RC1 (rules v4: survivor greenlist + opt-out auto-roll).** Same
 runner, new round shape: GREEN window -> OPEN window -> launch, then
 detonation -> COOLDOWN -> `staker.freezeSurvivors()` -> `reserveSpawn` +
@@ -19,7 +29,8 @@ is the opt-out. `example.env` is the template; the release test
 `node scripts/deployment/base-sepolia.mjs --dry-run`. That runbook supersedes
 the historical commands and defaults below. The current profile (rc1) is 1d
 green + 1d open predeposit windows, 28d vest, 1d cooldown, a 10 mixETH
-open-phase wallet cap and a 1000 mixETH global cap. Predeposits accept positive
+open-phase wallet cap and a 1000 mixETH global cap (the initial IBCO's whole
+pool; a rebirth's open tranche caps at 500 beside its survivor green tranche). Predeposits accept positive
 dust; active buys/tickets use 0.005 mixETH and +4:20.
 
 The runner isolates receipts, verifies current code and wiring, deploys the
