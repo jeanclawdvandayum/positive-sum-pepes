@@ -180,6 +180,10 @@ cp "$PSP_RELEASE_DIR/frontend.env" frontend/.env.production.local
 npm --prefix frontend run build
 ```
 
+`npm run build` and `npm run dev` produce the one shell (the alt UI; the
+original shell and the `VITE_ALT_UI` / `build:alt` switch were retired on
+2026-12-17). No shell env is needed.
+
 Review shell `VITE_*` overrides as they take precedence over env files. For Vite
 dev mode, apply the same reviewed settings to `.env.local`. Reload the browser
 after rebuilding. Old contracts, balances and NFTs remain at their old addresses.

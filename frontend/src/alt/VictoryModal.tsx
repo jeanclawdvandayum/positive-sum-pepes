@@ -1,6 +1,6 @@
 // The pot victory modal (PLAN Round 5), fed by the victories store. Mounted
-// ONLY in AltShell — the store is inert and the original UI untouched without
-// this subscriber. Two paths open it:
+// ONLY in AltShell — the store is inert without this subscriber. Two paths
+// open it:
 //  · claim  — useConfirmedWrite pushes the receipt-decoded claimPot payout;
 //  · settle — SettleWatch sees the round lane leave Active and the connected
 //             wallet's claimablePot on that settled hook is > 0.

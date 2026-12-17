@@ -105,7 +105,7 @@ lePSP means locked earning PSP. It names the PSP principal held in a Pepe NFT po
 
 ## Scope
 
-The original frontend, alternative frontend, rolling paper, and deployment settings use this spec. Both interfaces read transaction rules from the selected deployment. The explanatory figures use example inputs and do not supply trade quotes.
+The frontend, rolling paper, and deployment settings use this spec. The frontend is the single (alt) shell since 2026-12-17; the original shell is retired. It reads transaction rules from the selected deployment. The explanatory figures use example inputs and do not supply trade quotes.
 
 Sine rules versions 1 and 2 describe older rounds and keep their original formulas for reading; the version is read before selecting any interpretation. No public deployment forms part of this change. Test results belong in the corresponding GATE-LOG entry.
 

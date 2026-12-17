@@ -33,7 +33,7 @@ function ChartFixture() {
   return <div className="alt-shell"><div className="alt-play">
     {['style', 'theme', 'live'].map(n => <link key={n} rel="stylesheet" href={`/alt/${n}.css`} />)}
     <section className="actual-curve" style={{ padding: 40 }}>
-      <div className="curve-fill"><CurveChartView round={round as never} hasTrades fillBand variant="alt" /></div>
+      <div className="curve-fill"><CurveChartView round={round as never} hasTrades /></div>
     </section></div>
   </div>
 }

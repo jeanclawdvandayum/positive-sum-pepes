@@ -1,7 +1,7 @@
-// Alt-UI action FX bus (PLAN Feature 3). Everything here is inert until the
-// alt-only ActionFxLayer subscribes: fireFx is a no-op without subscribers and
-// the press-capture listeners install lazily on the first subscribe, so the
-// original UI never touches the DOM for this module.
+// Action FX bus (PLAN Feature 3). Everything here is inert until the
+// ActionFxLayer subscribes: fireFx is a no-op without subscribers and the
+// press-capture listeners install lazily on the first subscribe, so nothing
+// touches the DOM for this module before a layer is mounted.
 
 import { UserRejectedRequestError } from 'viem'
 
@@ -86,7 +86,7 @@ function install(): void {
 }
 
 /** Last subscriber left → remove the document listeners and all captured
- *  state (layer unmount, HMR): the original UI and reloads inherit nothing. */
+ *  state (layer unmount, HMR): reloads inherit nothing. */
 function teardown(): void {
   document.removeEventListener('pointerdown', onPointerDown, { capture: true })
   document.removeEventListener('keydown', onKeyDown, { capture: true })

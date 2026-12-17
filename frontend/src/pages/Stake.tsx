@@ -1,27 +1,19 @@
-import AmountSlider from '../components/AmountSlider'
 import { positionFeesEarned } from '../lib/positionFees'
 import { minimumOutput } from '../lib/gameRules'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
 import { readPredeposit } from '../lib/predepositState'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useAccount } from 'wagmi'
-import { ADDRESSES, FAUCET_ENABLED, REINVEST_ENABLED } from '../lib/config'
+import { ADDRESSES, REINVEST_ENABLED } from '../lib/config'
 import { controllerAbi, erc20Abi, faucetAbi, hookAbi, stakerAbi, reinvestorAbi, buildPoolKey } from '../lib/abi'
 import { useRound, useBalances } from '../lib/useRound'
 import { useRpcReads } from '../lib/useRpcReads'
 import { rpcCall } from '../lib/rpc'
-import { fmtAmount, fmtCountdown, parseAmountToWad, wadToExact } from '../lib/format'
+import { fmtAmount, parseAmountToWad } from '../lib/format'
 import { useNow } from '../phase/PhaseEngine'
-import MixLogo from '../components/MixLogo'
-import PepePicker from '../components/PepePicker'
-import PepeCards, { type PepeEntry } from '../components/PepeCards'
-import { PspIcon } from '../components/TokenIcon'
-import TickerBar, { type TickerItem } from '../components/TickerBar'
+import type { PepeEntry } from '../lib/pepeEntry'
+import type { TickerItem } from '../components/TickerBar'
 import { useEthUsd } from '../lib/useEthUsd'
-import StakeStyles from './stake/StakeStyles'
-import IdentityPanel from './stake/IdentityPanel'
-import ReferralsCard from './stake/ReferralsCard'
-import NameRegistrationCard from './stake/NameRegistrationCard'
 import { useNftVersion } from '../lib/useNftVersion'
 import { useNftReinvestment } from '../lib/useNftReinvestment'
 import AltStakeView from '../alt/stake-view'
@@ -43,7 +35,7 @@ import { usePepeDnaVersion } from '../lib/usePepeDnaVersion'
 
 type Step = 'idle' | 'approve' | 'tx' | 'done'
 
-export default function Stake({ variant }: { variant?: 'alt' } = {}) {
+export default function Stake() {
   const round = useRound()
   const dnaVersion = usePepeDnaVersion(round.staker)
   const nftVersion = useNftVersion(round.staker)
@@ -364,8 +356,8 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
   latestClaimSession.current = claimSession
   useEffect(() => { setClaimStep('idle') }, [claimSession])
 
-  // Alt only: the staker's art release lets the hatch FX reveal the claimed pepe.
-  const hatchFx = variant === 'alt' && dnaVersion !== undefined && round.staker ? { hatch: { staker: round.staker, dnaVersion } } : {}
+  // the staker's art release lets the hatch FX reveal the claimed pepe
+  const hatchFx = dnaVersion !== undefined && round.staker ? { hatch: { staker: round.staker, dnaVersion } } : {}
   async function claimGenesis() {
     setError(null)
     if (!round.controller) return
@@ -400,9 +392,6 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
   const dying = (round.flatTime ?? 0n) > 0n
   const now = useNow()
   const cooldownLeft = dying && round.cooldownEnd !== undefined ? Math.max(0, Number(round.cooldownEnd - BigInt(now))) : undefined
-  const nextRound = (round.id + 1n).toString()
-
-  const multiBusy = multiStep === 'tx'
 
   // bottom stat cards folded into the continuous ticker (B3 item 5)
   const tickerItems: TickerItem[] = [
@@ -426,42 +415,9 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
       : []),
   ]
 
-  // Claims use pending fees; the separate earned stat includes prior payouts.
-  const claimRow = hasPepes ? (
-    <div className="mt-4 grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
-      <button
-        type="button"
-        className="st-btn st-btn-primary min-w-0 flex-col"
-        disabled={!isConnected || totalPending === 0n || multiBusy}
-        onClick={multiclaim}
-      >
-        {multiStep === 'done' ? '✓ claimed' : multiBusy ? 'confirm…' : `multiclaim — ${fmtAmount(totalPending, 4)} mixETH`}
-      </button>
-      {round.reinvestorReady && (
-        <button
-          type="button"
-          className="st-btn min-w-0 flex-col"
-          disabled={!isConnected || round.ticketPrice === undefined || reinvestPending < round.ticketPrice || stakeableIds.length === 0 || multiBusy || nftVersion === undefined}
-          onClick={reinvestAll}
-        >
-          {multiStep === 'done' ? '✓' : reinvestApproved ? '↻ reinvest all' : 'approve & reinvest all'}
-          <span className="text-xs">{fmtAmount(reinvestPending, 4)} mixETH combined · {stakeableIds.length} positions</span>
-          {round.ticketPrice !== undefined && reinvestPending < round.ticketPrice && <span className="text-[10px] font-normal">one current ticket price of combined fees needed · withdrawing positions are claim-only</span>}
-          {!reinvestApproved && <span className="mt-1 block text-[10px] font-normal">
-            collection approval + batch reinvest · combined when your wallet supports it · permits transfers and fee claims for all Pepes in this round
-          </span>}
-        </button>
-      )}
-      {withdrawingEntries.length > 0 && <p className="text-xs leading-relaxed text-text-lo sm:col-span-2">
-        multiclaim covers all {entries.length} pepes. {withdrawingEntries.length} {withdrawingEntries.length === 1 ? 'pepe is' : 'pepes are'} withdrawing with {fmtAmount(withdrawingFees, 4)} mixETH in claimable fees.
-        {' '}reinvest covers the other {stakeableIds.length}. cancel withdrawal on the position below to include it again.
-      </p>}
-    </div>
-  ) : null
-
-  // ── refined alt presentation (branch refined-redesign): every value and
-  // write above flows into the view unchanged; this is a pure layout seam.
-  if (variant === 'alt') {
+  // ── every value and write above flows into the view unchanged; this is a
+  // pure layout seam.
+  {
     const earnedOf = new Map<bigint, bigint | undefined>()
     ids.forEach((id, i) => {
       const pos = detailResults[i * 3] as [bigint, bigint, bigint, bigint, bigint] | undefined
@@ -489,170 +445,4 @@ export default function Stake({ variant }: { variant?: 'alt' } = {}) {
       />
     )
   }
-
-
-  return (
-    <div className="st-page font-body text-text-hi">
-      <StakeStyles />
-
-      <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2 lg:grid-rows-[auto_1fr]">
-        {/* ── left: identity and earned fees ── */}
-        <div className="flex min-w-0 flex-col gap-4">
-          {dying && survivor !== undefined && (
-            <section className="rounded-2xl border border-pepe bg-bg-1 p-5">
-              <h2 className="font-display text-lg">{survivor ? `you survived round ${round.id.toString()}` : 'not on the survivor list'}</h2>
-              <p className="mt-1 text-xs leading-relaxed text-text-lo">
-                {survivorsFrozen
-                  ? survivor
-                    ? `your staked pepes are frozen into round ${nextRound}’s greenlist: their idle capital rides there by default, and you get its greenlist predeposit window. withdrawing before round ${nextRound} launches opts the capital out, not the seat.`
-                    : `the survivor list is frozen and none of your pepes hold staked principal. round ${nextRound}’s open window is still yours.`
-                  : survivor
-                    ? `your staked pepes hold round ${nextRound}’s greenlist seats. the list freezes when the cooldown ends (${fmtCountdown(cooldownLeft ?? 0)}); withdrawing a pepe’s PSP before then gives up its seat.`
-                    : `no staked principal, so no seat yet. stake PSP, or claim your launch share below, before the cooldown ends (${fmtCountdown(cooldownLeft ?? 0)}) to make round ${nextRound}’s greenlist.`}
-              </p>
-            </section>
-          )}
-          {claimable && (
-            <section className="rounded-2xl border border-pepe bg-bg-1 p-5">
-              <h2 className="font-display text-lg">your first bag is waiting</h2>
-              <p className="mt-1 text-xs leading-relaxed text-text-lo">
-                your {fmtAmount(myDep!.mixETHAmount)} mixETH predeposit bought a share of the launch PSP.
-                claim it into a fresh pepe NFT. your lePSP stays locked, and you keep your share of the fees earned before claiming.
-                {dying && !survivorsFrozen ? ` claims close when the survivor list freezes (${fmtCountdown(cooldownLeft ?? 0)}); a claimed live pepe takes a round ${nextRound} greenlist seat, an unclaimed share only rides.` : ''}
-              </p>
-              {canChooseGenesis && <div className="mt-4">
-                <p className="mb-3 text-xs text-text-lo">pick your first frog. the art is yours when the claim lands.</p>
-                <PepePicker round={round} selected={genesisPepe} onSelect={setGenesisPepe} disabled={claimStep === 'tx'} actionLabel="claim"
-                  seed={genesisSeed} onReroll={() => { setGenesisPepe(null); setGenesisSeed(s => s + 1) }} />
-                {genesisPepe !== null && <button type="button" className="st-btn mt-2 w-full text-xs" disabled={claimStep === 'tx'} onClick={() => setGenesisPepe(null)}>surprise me instead</button>}
-              </div>}
-              <button
-                type="button"
-                className="st-btn st-btn-primary mt-3 w-full"
-                disabled={claimStep === 'tx' || busy}
-                onClick={claimGenesis}
-              >
-                {claimStep === 'done' ? '✓ claimed' : claimStep === 'tx' ? 'confirm in wallet…' : canChooseGenesis ? (genesisPepe === null ? 'claim with a surprise pepe' : 'claim with this pepe') : 'claim your genesis PSP'}
-              </button>
-            </section>
-          )}
-
-          <IdentityPanel
-            round={round}
-            staked={totalStaked}
-            valueMix={totalValueMix}
-            valueUsd={totalValueUsd}
-            sharePct={sharePct}
-            ids={ids}
-            feesValue={totalEarned}
-            connected={isConnected}
-            hasStake={hasPepes}
-            parked={parked}
-            claimRow={claimRow}
-          />
-        </div>
-
-        {/* ── right: choose a pepe, then stake ── */}
-        <div className="flex min-w-0 flex-col gap-4 lg:col-start-2 lg:row-span-2 lg:row-start-1">
-          <PepePicker
-            round={round}
-            selected={pickedId}
-            onSelect={setPickedId}
-            seed={pickerSeed}
-            onReroll={() => setPickerSeed((s) => s + 1)}
-          />
-
-          {/* stake form — function unchanged, placeholder verbatim */}
-          <section className="rounded-2xl border border-line bg-bg-1 p-5" aria-label="stake psp">
-            <h2 className="flex items-center gap-2 font-display text-lg">
-              <PspIcon px={20} /> stake psp
-            </h2>
-            <p className="mt-1 text-xs text-text-lo">
-              lock PSP with your pepe as lePSP, locked earning PSP. it earns trading fees. requesting withdrawal starts this round’s six-epoch exit{vest !== undefined ? `, up to ${fmtCountdown(Number(vest))}` : ''}.
-            </p>
-
-            <div className="mt-4">
-              <div className="flex items-center justify-between gap-2 text-xs text-text-lo">
-                <span>stake amount {hasPepes ? (pickedId !== null ? '(picked pepe)' : '(fresh pepe)') : ''}</span>
-                <span className="flex items-center gap-2">
-                  {!hasPepes && amountWad === 0n && <span className="text-pepe">0 = pepe only</span>}
-                  <button type="button" className="tabular font-data hover:underline" title="Use full PSP balance" disabled={busy || pspBal === undefined} onClick={() => setAmount(wadToExact(pspBal))}>balance {fmtAmount(pspBal)} · max</button>
-                </span>
-              </div>
-              <div className="mt-2 flex gap-2">
-                <input
-                  className="st-input min-w-0 flex-1"
-                  placeholder={hasPepes ? '0.0 — new pepe' : '0.0 — zero gets you the pepe'}
-                  value={amount}
-                  inputMode="decimal"
-                  onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-                />
-                <button type="button" className="st-btn shrink-0" disabled={busy || pspBal === undefined} onClick={() => setAmount(wadToExact(pspBal))}>
-                  max
-                </button>
-              </div>
-              <AmountSlider amount={amount} maximum={pspBal} onChange={setAmount} disabled={busy} label="share of your PSP to stake" />
-              <button
-                type="button"
-                className="st-btn st-btn-primary mt-3 w-full"
-                disabled={!canSubmit}
-                onClick={() => run(pickedId !== null ? 'lockWithPepe' : 'lock', !approved)}
-              >
-                {mainLabel}
-              </button>
-              {hasPepes && (
-                <button type="button" className="st-btn mt-2 w-full" disabled={!isConnected || busy} onClick={hatch}>
-                  {step === 'tx' ? 'confirm…' : 'hatch another pepe (stake 0)'}
-                </button>
-              )}
-              {!hasPepes && pickedId === null && !busy && step !== 'done' && (
-                <p className="mt-2 text-center text-xs text-text-lo">↑ pick a pepe above to enable staking</p>
-              )}
-
-              {FAUCET_ENABLED && (
-                <div className="mt-4 flex items-center justify-between rounded-xl border border-dashed border-line px-4 py-2">
-                  <MixLogo className="mr-3 shrink-0 text-[1.6em]" />
-                  <div className="flex-1">
-                    <div className="text-xs font-semibold">faucet</div>
-                    <div className="text-[11px] text-text-lo">1000 mixETH per click</div>
-                  </div>
-                  <button
-                    type="button"
-                    className="st-btn ml-3 shrink-0 text-xs"
-                    disabled={!isConnected || busy}
-                    onClick={drip}
-                  >
-                    {dripStep === 'done' ? '✓' : dripStep === 'tx' ? 'confirm…' : 'get mixETH'}
-                  </button>
-                </div>
-              )}
-
-              {error && <div className="mt-2 break-words text-xs text-phase-critical">{error}</div>}
-            </div>
-          </section>
-
-        </div>
-
-        {/* ── below the overview on desktop; after the form on mobile ── */}
-        <div className="flex min-w-0 flex-col gap-4 lg:col-start-1 lg:row-start-2">
-          <ReferralsCard />
-
-          <NameRegistrationCard />
-
-        </div>
-      </div>
-
-      {hasPepes && (
-        <section className="mt-6" aria-label="your lePSP positions">
-          <h2 className="mb-3 font-display text-xl">your lePSP positions</h2>
-          <PepeCards round={round} entries={entries} pendings={pendings} vest={vest} approved={reinvestApproved} nftVersion={nftVersion} walletBalance={pspBal} onDone={refresh} />
-        </section>
-      )}
-
-      {/* bottom stats = one continuous ticker, same component as play */}
-      <div className="mt-6 border-t border-line py-3">
-        <TickerBar items={tickerItems} />
-      </div>
-    </div>
-  )
 }

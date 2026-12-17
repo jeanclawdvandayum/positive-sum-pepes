@@ -3,23 +3,19 @@ import type { BoardState } from '../pages/play/useLadderBoard'
 import { Link } from 'react-router-dom'
 import { usePurchaseReferral, useReferral } from './ReferralCard'
 import { purchaseReferral } from '../lib/referrals'
-import { purchaseUnits, TIME_PER_UNIT, minimumOutput, minimumBuyInput, assertTicketGuard } from '../lib/gameRules'
+import { minimumOutput, minimumBuyInput, assertTicketGuard } from '../lib/gameRules'
 import { usePredepositRules, usePredepositState } from '../lib/usePredepositMinimum'
-import { capHeadroom, predepositUncapped, predepositLimit, predepositAmountAllowed, predepositProgress, predepositRemainder, predepositEntryIbco, greenPhaseLimit, openPhaseLimit, openPhaseCap } from '../lib/predeposit'
+import { predepositLimit, predepositAmountAllowed, predepositEntryIbco, greenPhaseLimit, openPhaseLimit, openPhaseCap } from '../lib/predeposit'
 import { useConfirmedWrite } from '../lib/useConfirmedWrite'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useAccount } from 'wagmi'
 import { useRpcReads } from '../lib/useRpcReads'
 import { erc20Abi, hookAbi, controllerAbi, legacyControllerAbi, registryAbi, zapInAbi, zapOutAbi, buildPoolKey } from '../lib/abi'
 import { rpcCall, rpcBatchCall } from '../lib/rpc'
 import { ADDRESSES } from '../lib/config'
 import { useRound, useBalances } from '../lib/useRound'
-import { fmtAmount, parseAmountToWad, wadToExact } from '../lib/format'
+import { parseAmountToWad, wadToExact } from '../lib/format'
 import { injectTime, usePhase } from '../phase/PhaseEngine'
-import MixLogo from './MixLogo'
-import { PspIcon } from './TokenIcon'
-import { PixelIcon } from './PixelIcon'
-import PixelBurst, { type BurstHandle } from './PixelBurst'
 import { quoteWithFee, type TradeQuote } from '../lib/tradeQuote'
 
 /// mixETH-only swap card (testnet): the mock mixETH has no ETH backing, so
@@ -28,7 +24,7 @@ import { quoteWithFee, type TradeQuote } from '../lib/tradeQuote'
 type Side = 'buy' | 'sell'
 type Step = 'idle' | 'approve' | 'swap' | 'waiting' | 'done'
 
-export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: BoardState } = {}) {
+export default function SwapCard({ board }: { board?: BoardState } = {}) {
   const round = useRound()
   const { minimum: pdMinimum, version: pdVersion } = usePredepositRules(round.mode === 0 ? round.controller : undefined)
   const { zero: clockZero } = usePhase()
@@ -38,7 +34,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   const [side, setSide] = useState<Side>('buy')
   const [amount, setAmount] = useState('')
   const [slippage, setSlippage] = useState(0.01)
-  const [customSlip, setCustomSlip] = useState('')
   const [step, setStep] = useState<Step>('idle')
   const [error, setError] = useState<string | null>(null)
   const referral = useReferral()
@@ -48,7 +43,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   const referralLoading = referral.registry === undefined || referral.version === undefined
   const referralBlocked = referralLoading || (hint > 0n && referral.attributed !== true && !atomicPurchase)
   const { writeWithApprovals } = useConfirmedWrite({ referralPurchase: { roundId: round.id, registry: referral.registry } })
-  const burstRef = useRef<BurstHandle>(null)
 
   /// Flat mode = one-way exit (scoopy 2026-08-29, fix #3): buying is
   /// disabled at the hook (BuyingDisabled) — force the sell side and lock
@@ -91,14 +85,11 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   const pdIbco = predepositEntryIbco(pdVersion)
   const pdGreen = pdIbco ? ((pdEntry?.[1] as bigint | undefined) ?? 0n) : 0n
   const pdWalletCap = pdReads[0] as bigint | undefined
-  const pdTotal = pdState?.total ?? round.totalPredeposit
   const pdCap = pdState?.cap ?? round.predepositCap
   /// open phase: green is final, so the pooled total tops out at
   /// greenTotal + OPEN_POOL_CAP on rounds that carry the constant
   const pdOpenCap = pdCap !== undefined
     ? openPhaseCap(pdCap, pdState?.greenPerWallet, pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
-  const pdUncapped = pdCap !== undefined && predepositUncapped(pdVersion, pdCap)
-  const pdRemaining = !pdUncapped && pdTotal !== undefined && pdOpenCap !== undefined ? capHeadroom(pdTotal, pdOpenCap) : undefined
   const pdMax = mixBal !== undefined && pdState && pdDeposit !== undefined
     ? pdIbco
       ? pdState.phase === 0 && pdState.greenPerWallet !== undefined
@@ -157,7 +148,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
     tick()
     return () => { dead = true; if (timer) clearTimeout(timer) }
   }, [quoteKey, round.hook, side, amountWad, mixIn, round.mode, live, halted, minimum])
-  const quoteMixOut = side === 'sell' ? quoteRaw : undefined
 
   const poolKey = useMemo(
     () =>
@@ -199,11 +189,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
       [side === 'buy' ? mixIn : pspIn]) as bigint
     return minimumOutput(q, Math.round(slippage * 10_000))
   }
-
-  const minOut = useMemo(() => {
-    try { return minimumOutput(quoteRaw ?? 0n, Math.round(slippage * 10_000)) }
-    catch { return 0n }
-  }, [quoteRaw, slippage])
 
   const payBalance = side === 'buy' ? mixBal : pspBal
   const payBalanceOk = payBalance === undefined || amountWad <= payBalance
@@ -277,7 +262,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
             if (added > 0n) injectTime(Number(added) * 1000)
           }
         }
-        burstRef.current?.fire()
         return
       }
       // sell
@@ -326,15 +310,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
     setStep('idle')
   }
 
-  function chooseLadderSpot() {
-    if (round.mode !== 1 || halted || busy) return
-    setSide('buy')
-    setAmount(wadToExact(round.ticketPrice))
-    setQuoteState(undefined)
-    setError(null)
-    setStep('idle')
-  }
-
   const canSubmit =
     isConnected && !!poolKey && !(side === 'buy' && !predepositPhase && referralBlocked) && amountWad > 0n &&
     (predepositPhase
@@ -364,13 +339,6 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
                 ? 'buy PSP'
                 : 'sell for mixETH'
 
-  if (variant === 'alt' && !predepositPhase) return <AltTrade
-    side={side} amount={amount} setAmount={setAmount} changeSide={changeSide}
-    busy={busy} buyDisabled={!!buyDisabled} balance={payBalance} quote={quote}
-    quoteRaw={quoteRaw} quoteFailed={!!quoteFailed} slippage={slippage} setSlippage={setSlippage}
-    canSubmit={canSubmit} cta={cta} run={run} error={error} board={board}
-  />
-
   if (predepositPhase) return (
     <div className="rounded-xl border border-line bg-bg-1 p-5 font-body">
       <h2 className="font-display text-lg">predeposit</h2>
@@ -379,287 +347,10 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
     </div>
   )
 
-  return (
-    <div className="flex h-full flex-col rounded-xl border border-line bg-bg-1 p-5 font-body">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-display text-lg text-text-hi">
-          {predepositPhase ? 'predeposit' : 'swap'}
-        </h2>
-        <div className="flex rounded-full bg-bg-2 p-1">
-          <button
-            type="button"
-            onClick={() => changeSide('buy')}
-            disabled={buyDisabled}
-            aria-pressed={side === 'buy'}
-            title={
-              halted
-                ? 'the clock is at zero. trading has stopped.'
-                : round.mode === 2
-                  ? 'buying is disabled while the round is flat'
-                  : undefined
-            }
-            className={`rounded-full px-4 py-1 text-sm font-semibold transition disabled:opacity-30 ${
-              side === 'buy' ? 'bg-accent text-bg-0' : 'text-text-lo hover:text-text-hi'
-            }`}
-          >
-            buy
-          </button>
-          <button
-            type="button"
-            onClick={() => changeSide('sell')}
-            disabled={sellDisabled}
-            aria-pressed={side === 'sell'}
-            className={`rounded-full px-4 py-1 text-sm font-semibold transition disabled:opacity-30 ${
-              side === 'sell' ? 'bg-accent text-bg-0' : 'text-text-lo hover:text-text-hi'
-            }`}
-          >
-            sell
-          </button>
-        </div>
-      </div>
-
-      {predepositPhase && pdTotal !== undefined && pdCap !== undefined && pdCap > 0n && (
-        <div className="mt-3">
-          <div className="mb-1 flex flex-wrap justify-between gap-1 text-[11px] font-semibold text-text-lo">
-            <span>{pdUncapped ? 'pooled buy-in' : 'window fill'}</span>
-            <span className="tabular min-w-0 break-all font-data">
-              {predepositProgress(pdTotal, pdOpenCap ?? pdCap, pdVersion)}
-            </span>
-          </div>
-          <div className="h-2 overflow-hidden rounded-full bg-bg-2">
-            <div
-              className="h-full rounded-full bg-accent transition-[width]"
-              style={{
-                width: `${((pdOpenCap ?? pdCap) > 0n ? Math.min(100, Number(pdTotal * 10000n / (pdOpenCap ?? pdCap)) / 100) : 0)}%`,
-              }}
-            />
-          </div>
-          <p className="mt-2 break-all text-xs text-text-lo">{predepositRemainder(pdTotal, pdOpenCap ?? pdCap, pdVersion)}</p>
-          {pdWalletCap !== undefined && pdWalletCap > 0n && pdDeposit !== undefined &&
-            <p className="mt-1 break-all text-xs text-text-lo">your wallet has {wadToExact(capHeadroom(pdDeposit, pdWalletCap))} mixETH of cap remaining</p>}
-          {pdRemaining !== undefined && pdRemaining > 0n && pdRemaining < pdMinimum &&
-            <p className="mt-2 text-xs text-text-lo">This deployed round requires at least {wadToExact(pdMinimum)} mixETH per deposit.
-              The remainder is smaller than that; launch opens when the window ends.</p>}
-        </div>
-      )}
-
-      {halted ? (
-        <div className="mt-4 flex flex-1 flex-col items-center justify-center gap-2.5 rounded-lg border border-phase-critical/40 p-6 text-center">
-          <PixelIcon name="bomb" size={22} />
-          <p className="font-display text-lg text-text-hi">
-            time’s up. somebody press the button.
-          </p>
-          <p className="max-w-xs text-xs leading-relaxed text-text-lo">
-            trading has stopped. detonation settles the pot, opens staked positions for withdrawal, and makes PSP redeemable for remaining mixETH.
-          </p>
-        </div>
-      ) : (
-      <>
-      {/* pay box */}
-      <div className="mt-4 flex min-h-48 flex-1 flex-col rounded-lg border border-line bg-bg-2 p-4">
-        <div className="flex items-center justify-between text-xs font-semibold text-text-lo">
-          <span>{side === 'buy' ? 'pay' : 'sell'}</span>
-          <button
-            type="button"
-            title={predepositPhase ? 'fill the maximum allowed by your balance and both caps' : 'fill your full balance'}
-            disabled={busy}
-            onClick={() => setAmount(wadToExact(predepositPhase ? pdMax : side === 'buy' ? mixBal : pspBal))}
-            className="rounded-md px-1.5 py-0.5 transition hover:bg-bg-1 hover:text-text-hi"
-          >
-            balance{' '}
-            <span className="tabular font-data">
-              {side === 'buy' ? fmtAmount(mixBal) : fmtAmount(pspBal)}
-            </span>
-            {((predepositPhase ? pdMax : side === 'buy' ? mixBal : pspBal) ?? 0n) > 0n && (
-              <span className="ml-1 text-[10px] text-accent">MAX</span>
-            )}
-          </button>
-        </div>
-        <div className="my-3 flex flex-1 items-center gap-2">
-          <input
-            className="tabular min-w-0 w-full flex-1 rounded-lg border border-line bg-bg-0 px-4 py-4 font-data text-3xl text-text-hi outline-none transition placeholder:text-text-lo/60 focus:border-accent"
-            placeholder="0.0"
-            aria-label={side === 'buy' ? 'mixETH to pay' : 'PSP to sell'}
-            disabled={busy}
-            value={amount}
-            inputMode="decimal"
-            onChange={(e) => setAmount(e.target.value.replace(/[^0-9.]/g, ''))}
-          />
-          {side === 'buy' ? (
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-bg-1 px-3 py-4 text-lg font-semibold leading-none text-text-hi">
-              <MixLogo px={20} /><span>mix</span>
-            </div>
-          ) : (
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-bg-1 px-3 py-4 text-lg font-semibold leading-none text-text-hi">
-              <PspIcon px={20} /><span>PSP</span>
-            </div>
-          )}
-        </div>
-        {payBalance !== undefined && amountWad > payBalance && (
-          <div className="mt-1 text-xs font-semibold text-phase-critical">insufficient balance</div>
-        )}
-        {round.mode === 1 && (
-          <button
-            type="button"
-            onClick={chooseLadderSpot}
-            disabled={busy || !round.ticketPrice}
-            className="flex w-full flex-wrap items-center justify-between gap-x-2 gap-y-1 rounded-lg border border-line bg-bg-1 px-3 py-2 text-xs transition hover:border-accent disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <span className="font-semibold text-accent">buy 1 ladder spot</span>
-            <span className="tabular font-data text-text-lo">{wadToExact(round.ticketPrice)} mixETH</span>
-          </button>
-        )}
-      </div>
-
-      <div className="flex justify-center py-1">
-        <button
-          type="button"
-          onClick={() => changeSide(side === 'buy' ? 'sell' : 'buy')}
-          disabled={side === 'buy' ? sellDisabled : buyDisabled}
-          aria-label={side === 'buy' ? 'switch to selling PSP' : 'switch to buying PSP'}
-          title={side === 'buy' ? 'switch to sell' : 'switch to buy'}
-          className="grid h-10 w-10 place-items-center rounded-full border border-line bg-bg-1 text-lg text-text-lo transition hover:border-accent hover:text-accent disabled:cursor-not-allowed disabled:opacity-30"
-        >
-          <span aria-hidden="true">↓</span>
-        </button>
-      </div>
-
-      {/* receive box */}
-      <div className="flex min-h-40 flex-1 flex-col rounded-lg border border-line bg-bg-2 p-4">
-        <div className="flex items-center justify-between text-xs font-semibold text-text-lo">
-          <span>receive (est., after fee)</span>
-        </div>
-        <div className="mt-3 flex flex-1 items-center gap-2">
-          <div className="tabular min-w-0 flex-1 break-words font-data text-3xl text-text-hi">
-            {side === 'buy' ? fmtAmount(quoteRaw, 4) : fmtAmount(quoteMixOut, 4)}
-          </div>
-          {side === 'buy' ? (
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-bg-1 px-3 py-4 text-lg font-semibold leading-none text-text-hi">
-              <PspIcon px={20} /><span>PSP</span>
-            </div>
-          ) : (
-            <div className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-line bg-bg-1 px-3 py-4 text-lg font-semibold leading-none text-text-hi">
-              <MixLogo px={20} /><span>mix</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {live && amountWad > 0n && (side === 'sell' || (minimum !== undefined && mixIn >= minimum)) && (
-        <div className="mt-3 rounded-lg border border-line px-3 py-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-1 text-text-lo">
-            <span>trade fee (est.){quote && ` · ${(Number(quote.feeBps) / 100).toFixed(2)}%`}</span>
-            <span className="tabular font-data font-semibold text-text-hi" title={quote ? `${wadToExact(quote.feeMix)} mixETH` : undefined}>
-              {quote ? `≈ ${fmtAmount(quote.feeMix, 8)} mixETH` : quoteFailed ? 'unavailable' : 'estimating…'}
-            </span>
-          </div>
-          <p className="mt-1 text-[10px] text-text-lo">
-            {quote?.feeBps === 0n ? 'Trading fee: 0%.' : side === 'buy' ? 'Included in your payment.' : 'Already deducted from the receive amount.'}
-            {' '}Network gas is extra, shown in your wallet.
-          </p>
-        </div>
-      )}
-
-      {side === 'buy' && (
-        <p className="mt-3 text-xs text-text-lo">
-          {predepositPhase ? pdMinimum === 1n ? 'any positive mixETH amount' : `this round’s minimum: ${wadToExact(pdMinimum)} mixETH` : minimum === undefined ? 'minimum unavailable' : `minimum ${wadToExact(minimum)} mixETH`}{!predepositPhase && ` · ${purchaseUnits(mixIn, quotedTicketPrice ?? 0n) > 10n ? 10n : purchaseUnits(mixIn, quotedTicketPrice ?? 0n)} ${purchaseUnits(mixIn, quotedTicketPrice ?? 0n) === 1n ? 'seat' : 'seats'} · +${purchaseUnits(mixIn, quotedTicketPrice ?? 0n) * TIME_PER_UNIT / 60n}m ${purchaseUnits(mixIn, quotedTicketPrice ?? 0n) * TIME_PER_UNIT % 60n}s before the clock cap`}
-          {!predepositPhase && ' · estimated at the current ticket price. Other trades can change it before yours lands.'}
-        </p>
-      )}
-      {/* slippage */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <span className="font-semibold text-text-lo">slippage</span>
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
-          {[0.005, 0.01, 0.03, 0.05, 0.1].map((s) => (
-            <button
-              key={s}
-              onClick={() => { setSlippage(s); setCustomSlip('') }}
-              className={`rounded-lg px-2 py-1 font-semibold transition ${
-                slippage === s && customSlip === ''
-                  ? 'bg-accent text-bg-0'
-                  : 'bg-bg-2 text-text-lo hover:text-text-hi'
-              }`}
-            >
-              {s * 100}%
-            </button>
-          ))}
-          <input
-            value={customSlip}
-            onChange={(e) => {
-              const v = e.target.value.replace(/[^0-9.]/g, '')
-              setCustomSlip(v)
-              const pct = parseFloat(v)
-              if (!Number.isNaN(pct) && pct >= 0 && pct <= 90) setSlippage(pct / 100)
-            }}
-            inputMode="decimal"
-            placeholder="custom %"
-            className="tabular w-20 rounded-lg border border-line bg-bg-0 px-2 py-1 text-right font-data text-text-hi outline-none focus:border-accent"
-          />
-        </div>
-      </div>
-
-      {live && quoteRaw !== undefined && quoteRaw > 0n && (
-        <div className="mt-2 space-y-1">
-          <div className="flex justify-between text-xs text-text-lo">
-            <span>expected out (after fee)</span>
-            <span className="tabular font-data font-semibold text-text-hi">
-              {side === 'buy'
-                ? `${fmtAmount(quoteRaw, 4)} PSP`
-                : `${fmtAmount(quoteMixOut, 4)} mix`}
-            </span>
-          </div>
-          <div className="flex justify-between text-xs text-text-lo">
-            <span>min out (fresh at submit)</span>
-            <span className="tabular font-data font-semibold text-text-hi">
-              {side === 'buy' ? `${fmtAmount(minOut, 4)} PSP` : `${fmtAmount(minOut, 4)} mix`}
-            </span>
-          </div>
-        </div>
-      )}
-
-      </>
-      )}
-
-      {!halted && (
-      <div className="relative pt-4">
-        {/* The pay/receive panels absorb spare height above the submit action. */}
-        {side === 'buy' && round.mode === 1 && referralLoading && <p role="status" className="text-xs text-text-lo">checking the round’s purchase settings…</p>}
-        {round.mode === 1 && (
-          <p className="text-xs leading-relaxed text-text-lo">
-            the pot gets fed. stakers get their cut. your swap fee covers both.
-          </p>
-        )}
-        <button
-          data-pending={busy || undefined}
-          className={`relative mt-3 w-full overflow-hidden rounded-xl px-5 py-3 font-semibold transition active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-40 ${
-            busy || step === 'done'
-              ? 'bg-accent text-bg-0'
-              : 'border border-line bg-bg-2 text-text-hi hover:border-accent'
-          }`}
-          disabled={!canSubmit}
-          onClick={run}
-        >
-          <span className="pl-btn-fill" aria-hidden="true" />
-          <span className="relative">
-            {step === 'done' ? '✓ confirmed' : step === 'waiting' ? 'confirm in wallet…' : cta}
-          </span>
-        </button>
-        <PixelBurst ref={burstRef} />
-      </div>
-      )}
-      {error && <div className="mt-2 break-words text-xs text-phase-critical">{error}</div>}
-      {round.mode === 3 && (
-        <div className="mt-3 flex items-start gap-2 rounded-lg border border-phase-critical/40 p-3 text-xs font-semibold text-phase-critical">
-          <PixelIcon name="bomb" size={16} />
-          <span>this round went boom. claim winnings and redeem PSP in the graveyard.</span>
-        </div>
-      )}
-      {round.mode === 2 && (
-        <div className="mt-3 flex items-start gap-2 rounded-lg border border-line p-3 text-xs font-semibold text-text-lo">
-          <span className="mt-1 inline-block h-2 w-2 shrink-0 rounded-[2px] bg-accent" aria-hidden="true" />
-          <span>this round has ended. redeem PSP for its share of remaining mixETH with a 0% trading fee. payouts are rounded down.</span>
-        </div>
-      )}
-    </div>
-  )
+  return <AltTrade
+    side={side} amount={amount} setAmount={setAmount} changeSide={changeSide}
+    busy={busy} buyDisabled={!!buyDisabled} balance={payBalance} quote={quote}
+    quoteRaw={quoteRaw} quoteFailed={!!quoteFailed} slippage={slippage} setSlippage={setSlippage}
+    canSubmit={canSubmit} cta={cta} run={run} error={error} board={board}
+  />
 }

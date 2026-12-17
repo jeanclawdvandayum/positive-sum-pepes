@@ -1,6 +1,6 @@
-// Alt-only FX stage (PLAN Feature 3): a fixed, pointer-dead portal below the
-// toast stack (9000 < 10000). Mounted once inside AltShell; the original UI
-// never renders it, and actionFx stays a no-op without this subscriber.
+// FX stage (PLAN Feature 3): a fixed, pointer-dead portal below the toast
+// stack (9000 < 10000). Mounted once inside AltShell; actionFx stays a no-op
+// without this subscriber.
 // The hatch reveal is an interactive modal, so it gets its own portal outside
 // the aria-hidden layer and ends only when the user dismisses it.
 

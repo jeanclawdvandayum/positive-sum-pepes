@@ -31,7 +31,7 @@ import { useRpcReads } from '../lib/useRpcReads'
 import { useNftReinvestment } from '../lib/useNftReinvestment'
 import type { NftVersion } from '../lib/nftPermissions'
 import type { RoundInfo } from '../lib/useRound'
-import type { PepeEntry } from '../components/PepeCards'
+import type { PepeEntry } from '../lib/pepeEntry'
 
 function CaseArt({ staker, id }: { staker: `0x${string}` | undefined; id: bigint }) {
   const version = usePepeDnaVersion(staker)

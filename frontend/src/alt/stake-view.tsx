@@ -32,7 +32,7 @@ import NameRegistrationCard from '../pages/stake/NameRegistrationCard'
 import CaseFile from './stake-case'
 import type { NftVersion } from '../lib/nftPermissions'
 import type { RoundInfo } from '../lib/useRound'
-import type { PepeEntry } from '../components/PepeCards'
+import type { PepeEntry } from '../lib/pepeEntry'
 
 const ZERO = '0x0000000000000000000000000000000000000000' as const
 

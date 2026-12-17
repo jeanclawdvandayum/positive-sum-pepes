@@ -7,17 +7,16 @@ import { useConfirmedWrite } from '../../lib/useConfirmedWrite'
 // styling off var(--phase-critical) (the phase system owns every accent).
 // One click → detonate(): permissionless on-chain, gated
 // block.timestamp >= detonationAt, idempotent via mode check. Success
-// flips the play page into post-round mode via onDetonated (Trade owns
-// that state); the button also self-hides the moment the round lane
+// flips the play page into post-round mode via onDetonated (the play page
+// owns that state); the button also self-hides the moment the round lane
 // reports the round no longer Active.
 //
-// No ambient motion in the original UI (spec §4): the only animation is the
-// existing pending fill, and prefers-reduced-motion already degrades it to a
-// static tint. variant="alt" (alt UI only, styles in public/alt/detonation.css)
-// adds decorative spans — hazard-stripe crawl, fuse spark, bottom-edge fuse —
-// and a data-state hook (armed|pending|done), and once armed it prefetches the
-// set-piece's lazy 3D chunk (three.js). The FX itself ('detonate') is
-// fired by useConfirmedWrite on write success; never fired here.
+// Decorative spans (styles in public/alt/detonation.css): hazard-stripe
+// crawl, fuse spark, bottom-edge fuse, and a data-state hook
+// (armed|pending|done). Once armed it prefetches the set-piece's lazy 3D
+// chunk (three.js). The FX itself ('detonate') is fired by useConfirmedWrite
+// on write success; never fired here. prefers-reduced-motion keeps the
+// pending fill static.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useEffect, useState } from 'react'
@@ -34,11 +33,9 @@ type Step = 'idle' | 'pending' | 'done'
 export default function DetonateButton({
   round,
   onDetonated,
-  variant,
 }: {
   round: RoundInfo
   onDetonated: () => void
-  variant?: 'alt'
 }) {
   const { zero } = usePhase()
   const [step, setStep] = useState<Step>('idle')
@@ -46,15 +43,14 @@ export default function DetonateButton({
   const { writeContractAsync } = useConfirmedWrite()
   const armed = zero && round.mode === 1 && !!round.controller
 
-  // Alt builds only (the default build drops this branch and the chunk): warm
-  // the detonation's 3D scene while the player looks at the armed button.
+  // warm the detonation's 3D scene while the player looks at the armed button
   useEffect(() => {
-    if (import.meta.env.VITE_ALT_UI !== '1' || variant !== 'alt' || !armed) return
+    if (!armed) return
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
     loadBoom3d().catch(() => {
       // the set-piece retries at mount and falls back to its CSS cloud
     })
-  }, [variant, armed])
+  }, [armed])
 
   // the clock still lives, or the round already left Active (detonated by
   // someone else / flattened) — nothing to press
@@ -79,7 +75,6 @@ export default function DetonateButton({
     }
   }
 
-  const alt = variant === 'alt'
   const label = step === 'pending' ? 'detonating…' : step === 'done' ? 'detonated ✓' : 'detonate'
 
   return (
@@ -88,22 +83,18 @@ export default function DetonateButton({
         onClick={detonate}
         disabled={step !== 'idle'}
         data-pending={step === 'pending' || undefined}
-        data-state={alt ? (step === 'idle' ? 'armed' : step) : undefined}
+        data-state={step === 'idle' ? 'armed' : step}
         aria-label="detonate — settle the round"
-        className={`tx-action relative flex items-center gap-2.5 overflow-hidden rounded-xl border border-phase-critical/60 bg-phase-critical/10 px-8 py-3 font-display text-xl text-phase-critical transition hover:bg-phase-critical/20 active:translate-y-[1px] disabled:cursor-wait disabled:opacity-80${alt ? ' alt-detonate' : ''}`}
+        className={`tx-action relative flex items-center gap-2.5 overflow-hidden rounded-xl border border-phase-critical/60 bg-phase-critical/10 px-8 py-3 font-display text-xl text-phase-critical transition hover:bg-phase-critical/20 active:translate-y-[1px] disabled:cursor-wait disabled:opacity-80 alt-detonate`}
       >
         <span className="pl-btn-fill" aria-hidden="true" />
-        {alt && <span className="dtn-stripes" aria-hidden="true" />}
-        {alt ? (
-          <span className="dtn-bomb">
-            <PixelIcon name="bomb" size={26} />
-            <span className="dtn-spark" aria-hidden="true" />
-          </span>
-        ) : (
-          <PixelIcon name="bomb" size={20} />
-        )}
+        <span className="dtn-stripes" aria-hidden="true" />
+        <span className="dtn-bomb">
+          <PixelIcon name="bomb" size={26} />
+          <span className="dtn-spark" aria-hidden="true" />
+        </span>
         <span className="relative">{label}</span>
-        {alt && <span className="dtn-fuse" aria-hidden="true" />}
+        <span className="dtn-fuse" aria-hidden="true" />
       </button>
       {error ? (
         <p className="max-w-md break-words text-center text-xs text-phase-critical">{error}</p>
