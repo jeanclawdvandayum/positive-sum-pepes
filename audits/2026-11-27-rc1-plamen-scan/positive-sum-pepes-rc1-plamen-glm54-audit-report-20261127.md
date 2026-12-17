@@ -1,3 +1,36 @@
+# Dispositions — addendum 2026-12-17 (the initial IBCO has no whitelist)
+
+> Dated follow-up by the team, prepended above the 2026-11-27/28 note, which stays unchanged below it.
+> scoopy's instruction for everything still open: "just fucking decide what you think is best, with a bias
+> towards simplicity/security". Landed on `rc1` on 2026-12-17: `51c3cd06` (contracts + pins),
+> `284d3f0e` (deploy path), `c75fa4e2` (frontend), `2b055ab9` (docs).
+
+**Design change.** The initial IBCO has no whitelist: round 1 is ONE open pool capped at `PREDEPOSIT_CAP`
+(1000 mixETH) for `genesisOpenWindowSec` (7 days) — cap or window, whichever happens first. The greenlist
+exists for one thing, the previous round's frozen survivors, whose unexited capital rolls into the
+successor's green tranche (the first buy). This supersedes the "csv genesis 500 / 500" wording in the H-01
+row below: `OPEN_POOL_CAP` (500) now bounds only the open tranche of a round that has a greenlist. The
+contract keeps its csv round-1 capability (dormant, test-only); `PSP_GREEN_CSV` is retired from the deploy
+path. Pins: `test/OpenGenesisIbco.t.sol`.
+
+| Finding | Re-decision (2026-12-17) | Landed |
+|---|---|---|
+| L-12 (cap-fill truncates the window) | CLOSED as design by the owner's ruling: "1k cap / 7 day window, whichever happens first" | `51c3cd06` |
+| L-13, L-16 (no mixETH interface probe, 18-decimals assumption) | FIXED at deploy time: the round validation reverts unless `decimals() == 18` | `284d3f0e` |
+| L-23 (dead `seatMix` ticket code) | ALREADY GONE: no `seatMix` remains under `frontend/src` | — |
+| L-07 (opt-out window) | CLOSED as design: the opt-out lasts from detonation to the successor's launch; production runs a one-day cooldown (the knob exists for soaks) | docs |
+| L-05 (factory carry unowned) | CLOSED as design: mixETH donated to the factory is a gift that boots the next round | docs |
+| L-06 (fees at zero weight) | CLOSED as design: the next staker takes them | docs |
+| L-02, L-03, L-10 (unbound zap helpers, router-supplied attribution, operator power) | CLOSED as design: the shipped UI is mixETH-only and builds every swap itself | docs |
+| L-17 to L-21 (referral, names, event, stray-asset edges) | CLOSED as design: ledger-bounded, no fund impact | docs |
+| L-14, L-15 (ETH zap legs vs the production mixETH; zap-out ETH slippage) | OPEN BEFORE MAINNET: needs an adapter or a mixETH-only UI; not a testnet blocker | docs |
+| L-22 (entitlement recursion, about 510 rolled rounds) | OPEN, far: needs a flattened entitlement stored at sweep time | docs |
+
+Recorded in the deployment checklist: `docs/audit/BASE-SEPOLIA-DEPLOY.md`, "Accepted design calls and open
+items".
+
+---
+
 # Dispositions — Positive Sum Pepes rc1, Plamen audit (ruled 2026-11-27/28)
 
 > Dated follow-up note prepended by the team after the audit (review-record convention). The report below is unchanged and describes `rc1@d2064869`. Everything in this note refers to later commits on the same branch (`rc1`, pushed to `origin` on 2026-11-28).
