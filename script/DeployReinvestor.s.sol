@@ -27,6 +27,9 @@ import {IPSPZapIn} from "../src/interfaces/IPSPZapIn.sol";
 ///   PSP_ZAPIN    owner-attributing router from the same release (required)
 ///   PSP_ROUND    completed current round (defaults to factory.currentRoundId)
 ///   PSP_TESTNET  true for Base Sepolia checks; PSP_ANVIL for local mocks
+///   The SAME window knobs as the DeployPSP run (PSP_GENESIS_OPEN_SEC /
+///   PSP_GREEN_SEC / PSP_OPEN_SEC / PSP_COOLDOWN_SEC) or the round's windows
+///   fail validation; the runner passes them to both passes.
 contract DeployReinvestor is DeploymentSupport {
     function run() external {
         bool testnet = vm.envOr("PSP_TESTNET", false);

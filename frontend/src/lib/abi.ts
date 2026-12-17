@@ -22,7 +22,7 @@ export const factoryAbi = parseAbi([
   'function pspRoundToken(uint256 roundId) view returns (address)',
   'function roundPool(uint256 roundId) view returns (address currency0, address currency1, uint24 fee, int24 spacing, address hook)',
   'function roundInfo(uint256 roundId) view returns (address token, address controller, address hook, address staker, address referralRegistry, string name, string symbol, bool destroyed, uint256 greenDuration, uint256 openDuration, uint256 vestDuration)',
-  // greenlist-IBCO (rules v3): csv tree for the next round + open window knob
+  // greenlist-IBCO: csv tree for a hand-set round-1 greenlist + the two open window knobs
   'function setNextGreenlist(bytes32 root, uint256 count)',
   'function nextGreenRoot() view returns (bytes32)',
   'function nextGreenCount() view returns (uint256)',

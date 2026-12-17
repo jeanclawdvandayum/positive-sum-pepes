@@ -53,7 +53,7 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     error ProtectedToken(); // L-3: sweep() protection has its own error, not ZeroAddress
     error ZeroShare(); // L-4: predeposit share rounded to 0 — claim refused, flag not set
     error PredepositOpen(); // window still live and cap not reached — only owner may launch early
-    error CapExceeded(); // public predeposit would push total past PREDEPOSIT_CAP
+    error CapExceeded(); // a public deposit would pass PREDEPOSIT_CAP, or the open tranche OPEN_POOL_CAP
     error NotGreenlisted(); // green-phase deposit without membership (root or prev-round PSP)
     error GreenCapExceeded(); // green-phase deposit past 500/N per wallet
     error WrongPhase(); // deposit outside its phase's window
@@ -118,7 +118,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///      green-deposit and exit within the same cooldown. The INITIAL IBCO
     ///      has no whitelist: with no greenlist members the whole window is
     ///      ONE open pool capped at PREDEPOSIT_CAP (1000 mixETH) — cap or
-    ///      window, whichever is first (scoopy 2026-12-17). A csv root can
+    ///      window, whichever is first (scoopy 2026-12-17). A rebirth nobody
+    ///      survived into is the same one open pool, on the rebirth window.
+    ///      A csv root can
     ///      still seat a round-1 greenlist; no deploy script sets one.
     ///      Launch is ONE curve wave — the green pool its cheapest prefix,
     ///      the open pool the segment above — both inside launchPooledBuy
@@ -130,7 +132,8 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     bytes32 public immutable GREEN_ROOT;
     /// @notice Green-phase per-wallet cap: 500 mixETH / N. Round 1: N = csv
     ///         entries. Later rounds: N = previous round's frozen survivor
-    ///         count. 0 disables the green phase.
+    ///         count. 0 disables the green phase, and with it OPEN_POOL_CAP:
+    ///         one open pool bounded by PREDEPOSIT_CAP alone.
     uint256 public immutable GREEN_PER_WALLET;
     /// @notice Open-phase per-wallet cap (default 10 mixETH — whale friction).
     uint256 public immutable OPEN_PER_WALLET;
@@ -226,9 +229,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///      (CurveMath.packTimings / packTimingsCapped): [0] green window,
     ///      [1] vest, [2] detonation window (hook-owned), [3] legacy wallet
     ///      cap. The open window always follows `_openSec` (the factory's
-    ///      open-window knob on every profile; 0 → 1 day). The three timing
-    ///      slots the controller reads must be non-zero —
-    ///      a zero slot reverts TimingsIncomplete (2026-08-19 lesson: the
+    ///      open-window knob on every profile; 0 → 1 day). The green window
+    ///      and the vest horizon must be non-zero —
+    ///      a zero green window or a vest under six seconds reverts TimingsIncomplete (2026-08-19 lesson: the
     ///      pre-guard 5x64 layout let a slot truncate to zero silently). The
     ///      wallet-cap slot is exempt (0 is legal); the enforced open-phase
     ///      cap is `_openPerWalletWad` (0 → 10 mixETH), not that slot.
@@ -502,7 +505,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Factory-only carry seeding from the factory's own balance.
-    /// @dev Carry joins the pooled buy. It does not shorten the public window.
+    /// @dev Carry joins the pooled buy as an OPEN deposit of record: exempt
+    ///      from the cap checks but counted toward them, so a carry at or
+    ///      above PREDEPOSIT_CAP makes the round launchable at once.
     function seedCarry(uint256 mixETHAmount) external nonReentrant {
         if (msg.sender != factory) revert NotFactory();
         if (mixETHAmount == 0) revert ZeroAmount();
@@ -677,8 +682,9 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     }
 
     /// @notice Launch the bonding curve with the pooled predeposit.
-    /// @dev Anyone may launch after the window (or constructor override) or
-    ///      once the total cap is reached. The owner may launch early.
+    /// @dev Anyone may launch after the window or once nothing more can
+    ///      enter (the total cap, or a full open tranche beside a greenlist).
+    ///      The owner may launch early.
     function launchPooledBuy() external nonReentrant {
         if (address(hook) == address(0)) revert NotPredeposit();
         if (predepositClosed) revert PredepositClosed();

@@ -12,7 +12,7 @@ import CurveExplainer from './explainer/CurveExplainer'
 const BEATS: { name: string; copy: string; kind: BeatKind }[] = [
   {
     name: 'crash the opening party.',
-    copy: 'a greenlist window for the last round’s survivors at the curve’s opening price, then a public window. pick your pepe and join the pooled opening buy. your deposit reserves that face and determines your share, and you can withdraw it in full until the launch. the opening belongs to the people who show up.',
+    copy: 'the first round is open to everyone; every later round opens with a greenlist window for the last round’s survivors at the curve’s cheapest price, then a public window. pick your pepe and join the pooled opening buy. your deposit reserves that face and determines your share, and you can withdraw it in full until the launch. the opening belongs to the people who show up.',
     kind: 'predeposit',
   },
   {

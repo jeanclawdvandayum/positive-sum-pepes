@@ -147,16 +147,20 @@ test('open-phase MAX prices only open money against the 10-mix cap — green nev
 
 test('open-phase pooled cap: the open tranche never exceeds 500 however small green is (rules v4, 2026-11-27)', () => {
   const pool = mix(500)
+  const seat = mix(1) / 3n
   // green 100 final → total tops out at 600, not the shared 1000
-  assert.equal(openPhaseCap(mix(1000), mix(100), pool), mix(600))
+  assert.equal(openPhaseCap(mix(1000), seat, mix(100), pool), mix(600))
   // green 500 → 1000 (the shared cap still bounds it); green 900 → capped at 1000
-  assert.equal(openPhaseCap(mix(1000), mix(500), pool), mix(1000))
-  assert.equal(openPhaseCap(mix(1000), mix(900), pool), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), seat, mix(500), pool), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), seat, mix(900), pool), mix(1000))
   // rounds without the constant, or before green is final, keep the plain cap
-  assert.equal(openPhaseCap(mix(1000), mix(100), undefined), mix(1000))
-  assert.equal(openPhaseCap(mix(1000), undefined, pool), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), seat, mix(100), undefined), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), seat, undefined, pool), mix(1000))
+  // no greenlist (the initial IBCO, or a rebirth nobody survived into): ONE pool of 1000
+  assert.equal(openPhaseCap(mix(1000), 0n, mix(0), pool), mix(1000))
+  assert.equal(openPhaseCap(mix(1000), undefined, mix(0), pool), mix(1000))
   // a 100-green round 450 open in: 50 left of the open pool, not 450
-  const eff = openPhaseCap(mix(1000), mix(100), pool)
+  const eff = openPhaseCap(mix(1000), seat, mix(100), pool)
   assert.equal(openPhaseLimit(mix(1000), mix(550), eff, mix(10), mix(0), 0n), mix(10))
   assert.equal(openPhaseLimit(mix(1000), mix(550), eff, mix(1000), mix(0), 0n), mix(50))
 })

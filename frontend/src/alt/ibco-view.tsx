@@ -51,6 +51,8 @@ export interface AltIbcoModel {
   myRide: bigint | undefined
   /** rules v4: green tranche claim denominator incl. the rolled escrow (undefined on v3 or before the read) */
   greenPool: bigint | undefined
+  /** cap the live window can reach (greenTotal + 500 on a greenlist rebirth's open phase, else the pool cap) */
+  poolCap: bigint | undefined
   /** rules v4 change-of-mind window (withdrawPredeposit) — false on older rounds */
   canWithdraw: boolean
   onWithdraw: () => void
@@ -63,7 +65,7 @@ export default function AltIbcoView(m: AltIbcoModel) {
   const now = useNow()
   const deadline = m.phaseNow === 0 ? m.greenEnd : m.openEnd
   const remaining = deadline !== undefined ? Math.max(0, Number(deadline) - now) : undefined
-  const cap = m.state?.cap ?? 1000n * 10n ** 18n
+  const cap = m.poolCap ?? m.state?.cap ?? 1000n * 10n ** 18n
   const total = m.state?.total ?? 0n
   const fillPct = cap > 0n ? Math.min(100, Number((total * 10_000n) / cap) / 100) : 0
   const green = m.phaseNow === 0

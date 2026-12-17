@@ -153,9 +153,10 @@ export function assertTimingProfile(timings) {
   }
   if (v4) {
     // The open window follows the factory knob on every profile: the genesis
-    // window while the round has no predecessor (the initial IBCO), the
-    // rebirth window after it.
-    const factoryOpen = timings.prevStaker === ZERO_ADDRESS ? timings.factoryGenesisOpenWindowSec : timings.factoryOpenWindowSec
+    // window while the round has no predecessor AND no greenlist (the initial
+    // IBCO); the rebirth window after it, and for a csv round-1 greenlist.
+    const factoryOpen = timings.prevStaker === ZERO_ADDRESS && timings.GREEN_PER_WALLET === 0n
+      ? timings.factoryGenesisOpenWindowSec : timings.factoryOpenWindowSec
     if (timings.OPEN_DURATION !== factoryOpen || timings.COOLDOWN_DURATION !== timings.factoryCooldownWindowSec) {
       throw Error('Deployed open/cooldown windows do not match the factory knobs')
     }

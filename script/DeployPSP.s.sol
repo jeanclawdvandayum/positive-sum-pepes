@@ -44,10 +44,6 @@ contract DeployPSP is DeploymentSupport {
         _validateModes(anvil, testnet);
         // Parse and validate all configuration before spending deployment gas.
         uint128 sinePL = _sinePL();
-        require(
-            bytes(vm.envOr("PSP_GREEN_CSV", string(""))).length == 0,
-            "PSP_GREEN_CSV is retired: the round-1 IBCO has no whitelist"
-        );
         uint256 timings = (testnet || anvil) ? _testnetTimings() : 0;
         // Greenlist-IBCO (rules v4): the green window rides packed timing
         // slot [0] (the old predeposit slot); the open window is the

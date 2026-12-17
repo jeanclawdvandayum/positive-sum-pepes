@@ -256,11 +256,12 @@ contract PSPFactory is Ownable2Step {
     ///      shot per round.
     bytes32 public nextGreenRoot;
     uint256 public nextGreenCount;
-    /// @dev Open-phase window of every rebirth (default 1 day; the green
-    /// window rides the packed timings slot [0]).
+    /// @dev Open-phase window of every rebirth and of a csv genesis (default
+    /// 1 day; the green window rides the packed timings slot [0]).
     uint64 public openWindowSec = 1 days;
-    /// @dev Open window of the round-1 IBCO when it has no csv greenlist
-    ///      (default 7 days, scoopy 2026-12-17): the whole window is ONE open
+    /// @dev Open window of a fresh genesis (fromRoundId == 0: round 1, or a
+    ///      re-genesis after a wipeout) that has no csv greenlist (default 7
+    ///      days, scoopy 2026-12-17): the whole window is ONE open
     ///      pool capped at the controller's PREDEPOSIT_CAP — cap or window,
     ///      whichever is first.
     uint64 public genesisOpenWindowSec = 7 days;
@@ -308,9 +309,9 @@ contract PSPFactory is Ownable2Step {
     );
 
     error ReservationActive();
-    error WindowTooShort(); // open-phase window under 60s
+    error WindowTooShort(); // an open or genesis window under 60s
     error SurvivorsNotFrozen(); // rules v4: rebirth requires staker.freezeSurvivors past cooldown
-    error SurvivorsMustRoll(); // rules v4: a csv genesis cannot displace a frozen survivor set (Plamen rc1 M-01)
+    error SurvivorsMustRoll(); // rules v4: a fresh genesis cannot displace a frozen survivor set (Plamen rc1 M-01)
     error NoReservation();
     error ReservationStale();
     error PredictMismatch();
@@ -437,8 +438,9 @@ contract PSPFactory is Ownable2Step {
     }
 
     /// @notice Owner escape hatch: void a reservation whose committed
-    ///         context went stale (gameCurve/descriptor changed mid-
-    ///         flight). Re-reserving with the new context follows.
+    ///         context went stale (gameCurve, descriptor, a window knob or
+    ///         the greenlist changed mid-flight). Re-reserving with the new
+    ///         context follows.
     function voidReservation() external onlyOwner {
         if (!reservation.active) revert NoReservation();
         reservation.active = false;
@@ -554,9 +556,10 @@ contract PSPFactory is Ownable2Step {
         }
     }
 
-    /// @dev Open window a reservation commits: the round-1 IBCO takes the
-    ///      genesis window exactly when it has no csv greenlist (one open
-    ///      pool); a csv genesis and every rebirth take the open window.
+    /// @dev Open window a reservation commits: a genesis reservation
+    ///      (fromRoundId == 0) takes the genesis window exactly when it has
+    ///      no csv greenlist (one open pool); a csv genesis and every rebirth
+    ///      take the open window.
     function _openWindowFor(uint128 fromRoundId, uint256 greenCount) internal view returns (uint64) {
         return fromRoundId == 0 && greenCount == 0 ? genesisOpenWindowSec : openWindowSec;
     }

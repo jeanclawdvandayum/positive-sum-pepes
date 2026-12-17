@@ -26,6 +26,10 @@ abstract contract DeploymentSupport is Script {
 
     function _validateModes(bool anvil, bool testnet) internal view {
         require(!(anvil && testnet), "PSP_ANVIL conflicts with PSP_TESTNET");
+        require(
+            bytes(vm.envOr("PSP_GREEN_CSV", string(""))).length == 0,
+            "PSP_GREEN_CSV is retired: the round-1 IBCO has no whitelist"
+        );
         if (anvil) require(block.chainid == 31337, "mock deployment requires local chain 31337");
     }
 

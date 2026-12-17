@@ -116,7 +116,7 @@ contract PredepositWindowTest is Test {
         vm.stopPrank();
         assertEq(controller.totalPredepositMixETH(), 0, "reverted deposit counted nothing");
 
-        // top-up past the remaining pooled headroom (open pool: 500)
+        // top-up past the remaining pooled headroom (one open pool: 1000)
         _openPooled(400e18);
         mixETH.transfer(bob, 401e18);
         vm.startPrank(bob);
@@ -124,7 +124,7 @@ contract PredepositWindowTest is Test {
         // ruling: the per-wallet cap fires BEFORE the pooled cap — a
         // single over-both deposit reports WalletCapExceeded
         vm.expectRevert(RoundController.WalletCapExceeded.selector);
-        controller.predepositFor(bob, 401e18); // 401 > 10 wallet, 400+401 > 500 open pool
+        controller.predepositFor(bob, 401e18); // 401 > 10 wallet; the per-wallet cap fires first
         vm.stopPrank();
         assertEq(controller.totalPredepositMixETH(), 400e18);
         (uint256 credited,,) = controller.predeposits(bob);

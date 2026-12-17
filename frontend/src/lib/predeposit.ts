@@ -110,14 +110,15 @@ export function greenPhaseLimit(balance: bigint, total: bigint, cap: bigint, gre
   return [balance, capHeadroom(total, cap), greenWalletHeadroom(greenPerWallet, myGreen)].reduce((a, b) => (a < b ? a : b))
 }
 
-/// Effective pooled cap of the OPEN phase: the open tranche never takes more
-/// than OPEN_POOL_CAP (rules v4, 2026-11-27), so once the green tranche is
-/// final the total tops out at greenTotal + openPoolCap — still bounded by
-/// PREDEPOSIT_CAP. Rounds without the constant (older controllers), the
-/// green phase itself and a round with no greenlist (greenPerWallet = 0: one
-/// open pool, the initial IBCO) keep the plain cap.
-export function openPhaseCap(cap: bigint, greenTotal: bigint | undefined, openPoolCap: bigint | undefined): bigint {
-  return greenTotal !== undefined && openPoolCap !== undefined && greenTotal + openPoolCap < cap
+/// Effective pooled cap of the OPEN phase. Beside a greenlist the open tranche
+/// never takes more than OPEN_POOL_CAP (rules v4, 2026-11-27), so once the
+/// green tranche is final the total tops out at greenTotal + openPoolCap, still
+/// bounded by PREDEPOSIT_CAP. A round with no greenlist (greenPerWallet = 0: the
+/// initial IBCO, or a rebirth nobody survived into) is ONE open pool and keeps
+/// the plain cap, as do older controllers without the constant and the green
+/// phase itself (pass greenTotal undefined there).
+export function openPhaseCap(cap: bigint, greenPerWallet: bigint | undefined, greenTotal: bigint | undefined, openPoolCap: bigint | undefined): bigint {
+  return greenPerWallet !== undefined && greenPerWallet !== 0n && greenTotal !== undefined && openPoolCap !== undefined && greenTotal + openPoolCap < cap
     ? greenTotal + openPoolCap
     : cap
 }

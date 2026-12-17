@@ -96,7 +96,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   /// open phase: green is final, so the pooled total tops out at
   /// greenTotal + OPEN_POOL_CAP on rounds that carry the constant
   const pdOpenCap = pdCap !== undefined
-    ? openPhaseCap(pdCap, pdState?.phase === 1 && pdState.greenPerWallet === 0n ? undefined : pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
+    ? openPhaseCap(pdCap, pdState?.greenPerWallet, pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
   const pdUncapped = pdCap !== undefined && predepositUncapped(pdVersion, pdCap)
   const pdRemaining = !pdUncapped && pdTotal !== undefined && pdOpenCap !== undefined ? capHeadroom(pdTotal, pdOpenCap) : undefined
   const pdMax = mixBal !== undefined && pdState && pdDeposit !== undefined
@@ -423,7 +423,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
           <div className="mb-1 flex flex-wrap justify-between gap-1 text-[11px] font-semibold text-text-lo">
             <span>{pdUncapped ? 'pooled buy-in' : 'window fill'}</span>
             <span className="tabular min-w-0 break-all font-data">
-              {predepositProgress(pdTotal, pdCap, pdVersion)}
+              {predepositProgress(pdTotal, pdOpenCap ?? pdCap, pdVersion)}
             </span>
           </div>
           <div className="h-2 overflow-hidden rounded-full bg-bg-2">
@@ -434,7 +434,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
               }}
             />
           </div>
-          <p className="mt-2 break-all text-xs text-text-lo">{predepositRemainder(pdTotal, pdCap, pdVersion)}</p>
+          <p className="mt-2 break-all text-xs text-text-lo">{predepositRemainder(pdTotal, pdOpenCap ?? pdCap, pdVersion)}</p>
           {pdWalletCap !== undefined && pdWalletCap > 0n && pdDeposit !== undefined &&
             <p className="mt-1 break-all text-xs text-text-lo">your wallet has {wadToExact(capHeadroom(pdDeposit, pdWalletCap))} mixETH of cap remaining</p>}
           {pdRemaining !== undefined && pdRemaining > 0n && pdRemaining < pdMinimum &&

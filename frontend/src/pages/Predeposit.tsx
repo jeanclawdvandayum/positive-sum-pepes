@@ -128,15 +128,15 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
 
   /// ── greenlist-IBCO (rules v3/v4) ────────────────────────────────────────
   /// Phase ends + live phase, then membership: the previous round's frozen
-  /// survivor map first (stakers at the freeze — rootless auto-greenlist,
-  /// rules v4; round 1 only: csv merkle tree — bundled per factory at build
-  /// time, with a manual upload fallback).
+  /// survivor map (stakers at the freeze, rules v4). Round 1 has no
+  /// greenlist at all; only a controller given a csv root by hand carries the
+  /// merkle-tree path.
   const ZERO = '0x0000000000000000000000000000000000000000' as const
   const { greenEnd, openEnd } = ibcoEnds(pd?.startTime, facts?.greenSec, facts?.openSec, facts?.legacySec, pd?.greenPerWallet)
   const phaseNow = rules3 ? ibcoPhaseAt(nowSec, greenEnd, openEnd) : undefined
   /// pooled cap the open phase can reach: green is final there, so the total
   /// tops out at greenTotal + OPEN_POOL_CAP on rounds that carry the constant
-  const openCap = pd ? openPhaseCap(pd.cap, phaseNow === 1 && pd.greenPerWallet !== 0n ? pd.greenTotal : undefined, round.openPoolCap) : undefined
+  const openCap = pd ? openPhaseCap(pd.cap, pd.greenPerWallet, phaseNow === 1 ? pd.greenTotal : undefined, round.openPoolCap) : undefined
   const [prevStakerRaw, greenRootRaw] = useRpcReads([
     { to: round.controller, abi: controllerAbi, functionName: 'PREV_STAKER' },
     { to: round.controller, abi: controllerAbi, functionName: 'GREEN_ROOT' },
@@ -426,7 +426,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
     canSubmit={canSubmit} busy={busy} stepLabel={cta} onSubmit={runDeposit} error={error}
     launched={launched} onLaunch={pd?.launchable ? launch : undefined} launchable={!!pd?.launchable}
     myClaimed={myDep?.claimed}
-    projectedBoot={projectedBoot} myRide={myRide} greenPool={greenPool}
+    projectedBoot={projectedBoot} myRide={myRide} greenPool={greenPool} poolCap={openCap}
     canWithdraw={canWithdraw || withdrawStep === 'done'} onWithdraw={withdraw} withdrawStep={withdrawStep}
   />
   return (
@@ -493,7 +493,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
           <div className="pd-progress card p-4 lg:col-start-2 lg:row-start-1">
             <div className="mb-1 flex justify-between text-[11px] font-bold uppercase tracking-wide text-slate-400">
               <span>{uncapped ? 'pooled buy-in' : 'window fill'}</span>
-              <span className="min-w-0 break-all text-right">{pd ? predepositProgress(pd.total, pd.cap, predepositVersion) : '…'}</span>
+              <span className="min-w-0 break-all text-right">{pd ? predepositProgress(pd.total, openCap ?? pd.cap, predepositVersion) : '…'}</span>
             </div>
             {!uncapped && <div className="h-2 overflow-hidden rounded-full bg-sky-100">
               <div
@@ -509,7 +509,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
               {' '}({wadToExact(projectedBoot - pd.total)} rolls in; never counts toward the cap)
             </p>}
             {pd && <p className="mt-2 break-all text-xs text-slate-500">
-              {predepositRemainder(pd.total, pd.cap, predepositVersion)}
+              {predepositRemainder(pd.total, openCap ?? pd.cap, predepositVersion)}
               {rules3 && pd.greenTotal !== undefined ? ` · ${wadToExact(pd.greenTotal)} greenlist mixETH` : ''}
             </p>}
             <div className="mt-4 grid grid-cols-2 gap-3">
