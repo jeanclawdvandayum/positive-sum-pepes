@@ -131,6 +131,8 @@ export function verifyFactoryCreation({ factory, receipt, canonicalBlockHash, sn
   return { transactionHash: receipt.transactionHash, block: receipt.blockNumber, blockHash: receipt.blockHash }
 }
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000'
+
 export function assertTimingProfile(timings) {
   const version = timings.PREDEPOSIT_RULES_VERSION
   if (version !== 1n && version !== 2n && version !== 4n) throw Error('Unsupported predeposit rules version')
@@ -150,8 +152,11 @@ export function assertTimingProfile(timings) {
     throw Error('Deployed timing/cap getters do not match the four-field factory timing profile')
   }
   if (v4) {
-    if (packed !== 0n && (timings.OPEN_DURATION !== timings.factoryOpenWindowSec ||
-        timings.COOLDOWN_DURATION !== timings.factoryCooldownWindowSec)) {
+    // The open window follows the factory knob on every profile: the genesis
+    // window while the round has no predecessor (the initial IBCO), the
+    // rebirth window after it.
+    const factoryOpen = timings.prevStaker === ZERO_ADDRESS ? timings.factoryGenesisOpenWindowSec : timings.factoryOpenWindowSec
+    if (timings.OPEN_DURATION !== factoryOpen || timings.COOLDOWN_DURATION !== timings.factoryCooldownWindowSec) {
       throw Error('Deployed open/cooldown windows do not match the factory knobs')
     }
     if (timings.OPEN_DURATION === 0n) throw Error('Deployed open window is zero')

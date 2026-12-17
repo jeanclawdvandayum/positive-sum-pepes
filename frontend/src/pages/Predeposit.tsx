@@ -136,7 +136,7 @@ export default function Predeposit({ variant }: { variant?: 'alt' } = {}) {
   const phaseNow = rules3 ? ibcoPhaseAt(nowSec, greenEnd, openEnd) : undefined
   /// pooled cap the open phase can reach: green is final there, so the total
   /// tops out at greenTotal + OPEN_POOL_CAP on rounds that carry the constant
-  const openCap = pd ? openPhaseCap(pd.cap, phaseNow === 1 ? pd.greenTotal : undefined, round.openPoolCap) : undefined
+  const openCap = pd ? openPhaseCap(pd.cap, phaseNow === 1 && pd.greenPerWallet !== 0n ? pd.greenTotal : undefined, round.openPoolCap) : undefined
   const [prevStakerRaw, greenRootRaw] = useRpcReads([
     { to: round.controller, abi: controllerAbi, functionName: 'PREV_STAKER' },
     { to: round.controller, abi: controllerAbi, functionName: 'GREEN_ROOT' },

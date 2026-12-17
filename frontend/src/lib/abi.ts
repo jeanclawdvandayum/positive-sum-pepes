@@ -28,6 +28,8 @@ export const factoryAbi = parseAbi([
   'function nextGreenCount() view returns (uint256)',
   'function setOpenWindow(uint64 sec)',
   'function openWindowSec() view returns (uint64)',
+  'function setGenesisOpenWindow(uint64 sec)',
+  'function genesisOpenWindowSec() view returns (uint64)',
  ])
 
 export const controllerAbi = parseAbi([

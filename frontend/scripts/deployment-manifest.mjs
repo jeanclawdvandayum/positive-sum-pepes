@@ -195,7 +195,9 @@ async function main() {
   }
   if (v4) {
     for (const name of ['OPEN_DURATION', 'COOLDOWN_DURATION', 'OPEN_PER_WALLET', 'GREEN_PER_WALLET']) timings[name] = await read(controller, uintGetter(name), name)
+    timings.factoryGenesisOpenWindowSec = await read(factory, uintGetter('genesisOpenWindowSec'), 'genesisOpenWindowSec')
     timings.factoryOpenWindowSec = await read(factory, uintGetter('openWindowSec'), 'openWindowSec')
+    timings.prevStaker = (await read(controller, addressGetter('PREV_STAKER'), 'PREV_STAKER')).toLowerCase()
     timings.factoryCooldownWindowSec = await read(factory, uintGetter('cooldownWindowSec'), 'cooldownWindowSec')
   }
   timings.detWindow = await read(hook, uintGetter('detWindow'), 'detWindow')

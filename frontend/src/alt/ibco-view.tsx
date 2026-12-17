@@ -97,9 +97,11 @@ export default function AltIbcoView(m: AltIbcoModel) {
   const potCut = m.amountWad * POT_BPS / 10_000n
   const curveCut = m.amountWad - potCut
   const amt = m.amountWad > 0n ? wadToExact(m.amountWad) : null
-  // rules v3/v4: two tranches, one price each — the greenlist shares the
-  // curve's opening PSP, the open window shares the rest.
-  const tranchePrice = green ? 'same as every greenlisted frog' : 'same as every open-window frog · the greenlist paid less'
+  // rules v4: the greenlist buys the curve's cheapest segment, the open
+  // window the one above it; a round with no greenlist is one pool, one price.
+  const tranchePrice = green
+    ? 'same as every greenlisted frog'
+    : m.state?.greenPerWallet === 0n ? 'same as every frog in the pool' : 'same as every open-window frog · the greenlist bought cheaper'
   const steps = [
     { done: picked != null, n: '1', t: 'pick a suspect', b: 'the pepe you’ll mint' },
     { done: m.canSubmit || m.busy, n: '2', t: 'commit mixETH', b: green ? 'greenlist window · refundable until launch' : 'before the window closes · refundable until launch' },

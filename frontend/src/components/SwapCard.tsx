@@ -96,7 +96,7 @@ export default function SwapCard({ variant, board }: { variant?: 'alt'; board?: 
   /// open phase: green is final, so the pooled total tops out at
   /// greenTotal + OPEN_POOL_CAP on rounds that carry the constant
   const pdOpenCap = pdCap !== undefined
-    ? openPhaseCap(pdCap, pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
+    ? openPhaseCap(pdCap, pdState?.phase === 1 && pdState.greenPerWallet === 0n ? undefined : pdState?.phase === 1 ? pdState.greenTotal : undefined, round.openPoolCap) : undefined
   const pdUncapped = pdCap !== undefined && predepositUncapped(pdVersion, pdCap)
   const pdRemaining = !pdUncapped && pdTotal !== undefined && pdOpenCap !== undefined ? capHeadroom(pdTotal, pdOpenCap) : undefined
   const pdMax = mixBal !== undefined && pdState && pdDeposit !== undefined

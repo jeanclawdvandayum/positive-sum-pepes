@@ -186,9 +186,10 @@ test('version two defaults (1000 mixETH total cap) and short playtest overrides 
 })
 
 test('rules v4 timings read the green window from slot [0] and pin open/cooldown to the factory knobs', () => {
+  const rebirth = '0x0000000000000000000000000000000000000021'
   const v4 = {
     PREDEPOSIT_RULES_VERSION: 4n, packed: 3600n | (3600n << 64n) | (3600n << 128n),
-    GREEN_DURATION: 3600n, OPEN_DURATION: 3600n, COOLDOWN_DURATION: 3600n,
+    prevStaker: rebirth, GREEN_DURATION: 3600n, OPEN_DURATION: 3600n, COOLDOWN_DURATION: 3600n,
     factoryOpenWindowSec: 3600n, factoryCooldownWindowSec: 3600n,
     VEST_DURATION: 3600n, detWindow: 3600n, PREDEPOSIT_CAP_PER_WALLET: 0n,
     PREDEPOSIT_CAP: 1000n * 10n ** 18n, epochSize: 600n,
@@ -199,9 +200,15 @@ test('rules v4 timings read the green window from slot [0] and pin open/cooldown
     packed: 900n | (1200n << 64n) | (1800n << 128n) | (25n << 192n), GREEN_DURATION: 900n, VEST_DURATION: 1200n,
     detWindow: 1800n, PREDEPOSIT_CAP_PER_WALLET: 25n * 10n ** 18n, epochSize: 200n,
   }))
-  // mainnet profile (packed == 0): 1-day green/open defaults, no factory comparison
-  assert.doesNotThrow(() => assertTimingProfile({ ...v4, packed: 0n, GREEN_DURATION: 86400n, OPEN_DURATION: 86400n,
-    VEST_DURATION: 2419200n, detWindow: 248660n, epochSize: 403200n, factoryOpenWindowSec: 600n, factoryCooldownWindowSec: 600n }))
+  // the initial IBCO (no predecessor) takes the factory's genesis window; a rebirth takes the open window
+  const genesis = { ...v4, prevStaker: '0x0000000000000000000000000000000000000000', OPEN_DURATION: 604800n,
+    factoryGenesisOpenWindowSec: 604800n }
+  assert.doesNotThrow(() => assertTimingProfile(genesis))
+  assert.throws(() => assertTimingProfile({ ...genesis, OPEN_DURATION: 3600n }), /open\/cooldown/)
+  assert.throws(() => assertTimingProfile({ ...v4, OPEN_DURATION: 604800n, factoryGenesisOpenWindowSec: 604800n }), /open\/cooldown/)
+  // mainnet profile (packed == 0): 1-day green default, windows still follow the factory knobs
+  assert.doesNotThrow(() => assertTimingProfile({ ...genesis, packed: 0n, GREEN_DURATION: 86400n,
+    VEST_DURATION: 2419200n, detWindow: 248660n, epochSize: 403200n, factoryOpenWindowSec: 86400n }))
   assert.throws(() => assertTimingProfile({ ...v4, PREDEPOSIT_DURATION: 3600n, GREEN_DURATION: undefined }), /four-field/)
   assert.throws(() => assertTimingProfile({ ...v4, GREEN_DURATION: 1800n }), /four-field/)
   assert.throws(() => assertTimingProfile({ ...v4, factoryOpenWindowSec: 1800n }), /open\/cooldown/)

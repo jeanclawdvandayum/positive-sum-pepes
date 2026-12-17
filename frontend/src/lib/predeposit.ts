@@ -113,8 +113,9 @@ export function greenPhaseLimit(balance: bigint, total: bigint, cap: bigint, gre
 /// Effective pooled cap of the OPEN phase: the open tranche never takes more
 /// than OPEN_POOL_CAP (rules v4, 2026-11-27), so once the green tranche is
 /// final the total tops out at greenTotal + openPoolCap — still bounded by
-/// PREDEPOSIT_CAP. Rounds without the constant (older controllers) and the
-/// green phase itself keep the plain cap.
+/// PREDEPOSIT_CAP. Rounds without the constant (older controllers), the
+/// green phase itself and a round with no greenlist (greenPerWallet = 0: one
+/// open pool, the initial IBCO) keep the plain cap.
 export function openPhaseCap(cap: bigint, greenTotal: bigint | undefined, openPoolCap: bigint | undefined): bigint {
   return greenTotal !== undefined && openPoolCap !== undefined && greenTotal + openPoolCap < cap
     ? greenTotal + openPoolCap

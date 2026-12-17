@@ -12,14 +12,15 @@ test('deployment runner defaults to a local rehearsal with the rules-v4 testnet 
   assert.equal(opt.settings.PSP_WALLET_CAP_MIX, '0')
   assert.equal(opt.settings.PSP_GREEN_SEC, '86400')
   assert.equal(opt.settings.PSP_OPEN_SEC, '86400')
+  assert.equal(opt.settings.PSP_GENESIS_OPEN_SEC, '604800')
   assert.equal(opt.settings.PSP_COOLDOWN_SEC, '86400')
   assert.equal(opt.settings.PSP_VEST_SEC, '2419200')
   assert.equal(opt.settings.PSP_DET_SEC, '248660')
   assert.equal(opt.settings.PSP_SINE_PL, '75000000000000')
   assert.equal(Object.keys(opt.settings).filter(key => key.startsWith('PSP_SINE_')).length, 1)
   assert.equal('PSP_PREDEPOSIT_SEC' in opt.settings, false)
-  assert.equal(opt.greenCsv, false)
-  assert.equal(options([], { PSP_GREEN_CSV: '0x0000000000000000000000000000000000000001' }).greenCsv, true)
+  assert.equal('greenCsv' in opt, false)
+  assert.throws(() => options([], { PSP_GREEN_CSV: './greenlist.csv' }), /PSP_GREEN_CSV is retired/)
 })
 
 test('live deployment needs an explicit keystore and sender and refuses private-key CLI input', () => {
@@ -34,7 +35,7 @@ test('live deployment needs an explicit keystore and sender and refuses private-
 test('invalid timing and narrowed sine inputs fail before connecting or writing', () => {
   for (const env of [
     { PSP_VEST_SEC: '7' }, { PSP_VEST_SEC: '0' }, { PSP_DET_SEC: '0' }, { PSP_GREEN_SEC: '0' },
-    { PSP_OPEN_SEC: '59' }, { PSP_COOLDOWN_SEC: '59' },
+    { PSP_OPEN_SEC: '59' }, { PSP_COOLDOWN_SEC: '59' }, { PSP_GENESIS_OPEN_SEC: '59' }, { PSP_GENESIS_OPEN_SEC: (2n ** 64n).toString() },
     { PSP_PREDEPOSIT_SEC: '259200' }, { PSP_PREDEPOSIT_SEC: (2n ** 64n).toString() },
     { PSP_GREEN_SEC: (2n ** 64n).toString() }, { PSP_OPEN_SEC: (2n ** 64n).toString() }, { PSP_COOLDOWN_SEC: (2n ** 64n).toString() },
     { PSP_SINE_AMPBPS: '16787216' }, { PSP_WALLET_CAP_MIX: '-1' }, { PSP_SINE_P0: '1e13' },
