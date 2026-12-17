@@ -256,9 +256,14 @@ contract PSPFactory is Ownable2Step {
     ///      shot per round.
     bytes32 public nextGreenRoot;
     uint256 public nextGreenCount;
-    /// @dev Open-phase window (default 1 day; the green window rides the
-    ///      packed timings slot [0]).
+    /// @dev Open-phase window of every rebirth (default 1 day; the green
+    /// window rides the packed timings slot [0]).
     uint64 public openWindowSec = 1 days;
+    /// @dev Open window of the round-1 IBCO when it has no csv greenlist
+    ///      (default 7 days, scoopy 2026-12-17): the whole window is ONE open
+    ///      pool capped at the controller's PREDEPOSIT_CAP — cap or window,
+    ///      whichever is first.
+    uint64 public genesisOpenWindowSec = 7 days;
     /// @dev Rules v4: post-detonation exit cooldown every round runs
     ///      before its survivors freeze. Passed to each controller at
     ///      birth; 0 = legal (freeze allowed the instant the round dies —
@@ -321,8 +326,15 @@ contract PSPFactory is Ownable2Step {
 
     /// @notice Stage 1 (permissionless): commit the next round's full
     ///         address set. Rebirth-path only — genesis goes through
-    ///         deployRound.
+    ///         reserveGenesis / deployRound.
     function reserveSpawn(uint256 fromRoundId) external {
+        _reserveRebirth(fromRoundId);
+    }
+
+    /// @dev Shared gate + reserve of both permissionless rebirth entries
+    ///      (reserveSpawn, spawnNextRound): latest destroyed round, frozen
+    ///      survivors, configured curve, no live reservation.
+    function _reserveRebirth(uint256 fromRoundId) internal {
         Round storage from = rounds[fromRoundId];
         if (address(from.token) == address(0)) revert RoundNotFound();
         if (!from.destroyed) revert RoundNotDestroyed();
@@ -330,7 +342,6 @@ contract PSPFactory is Ownable2Step {
         _requireSurvivorsFrozen(fromRoundId);
         if (gameCurve.zones.length == 0) revert GameConfigUnset();
         if (reservation.active) revert ReservationActive();
-
         uint256 newRoundId = currentRoundId + 1;
         _reserve(
             uint128(fromRoundId),
@@ -396,19 +407,25 @@ contract PSPFactory is Ownable2Step {
     }
     /// @notice Set the csv greenlist for ROUND 1 (root + count). Ignored by
     ///         every rebirth — survivor greenlists are trustless (rules v4).
+    ///         No deploy script calls this: the initial IBCO is open.
     function setNextGreenlist(bytes32 root, uint256 count) external onlyOwner {
         nextGreenRoot = root;
         nextGreenCount = count;
     }
 
-    /// @notice Set the open-phase window length (seconds, min 60) for FUTURE
-    ///         rounds. A controller reads it whenever the factory's packed
-    ///         roundTimings is non-zero (every deploy script path); a factory
-    ///         built with roundTimings == 0 keeps the controller's 1-day
-    ///         default and ignores this knob.
+    /// @notice Set the open-phase window length (seconds, min 60) of FUTURE
+    ///         rebirths (and of a round-1 csv greenlist). A whitelist-free
+    ///         round 1 takes `genesisOpenWindowSec` instead.
     function setOpenWindow(uint64 sec) external onlyOwner {
         if (sec < 60) revert WindowTooShort();
         openWindowSec = sec;
+    }
+
+    /// @notice Set the open window of the whitelist-free round-1 IBCO
+    ///         (seconds, min 60).
+    function setGenesisOpenWindow(uint64 sec) external onlyOwner {
+        if (sec < 60) revert WindowTooShort();
+        genesisOpenWindowSec = sec;
     }
 
     /// @notice Set the post-detonation exit cooldown for FUTURE rounds
@@ -449,6 +466,7 @@ contract PSPFactory is Ownable2Step {
         uint256 greenCountC = fromRoundId == 0 ? nextGreenCount : 0;
         PSPStaker prevStaker =
             fromRoundId == 0 ? PSPStaker(address(0)) : PSPStaker(rounds[fromRoundId].controller.stakerAddress());
+        uint64 openSec = _openWindowFor(fromRoundId, greenCountC);
         address controller = controllerDeployer.predictController(
             controllerSalt,
             PSPToken(token),
@@ -458,7 +476,7 @@ contract PSPFactory is Ownable2Step {
             descriptor,
             stakerDeployer,
             uint64(cfg.timings & CurveMath.TIMINGS_MASK), // green window
-            openWindowSec,
+            openSec,
             greenRootC,
             greenCountC,
             0, // open per-wallet default (10 mixETH) lives in the controller
@@ -491,9 +509,7 @@ contract PSPFactory is Ownable2Step {
             token: token,
             controller: controller,
             hook: hook,
-            contextHash: keccak256(
-                abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, greenRootC, greenCountC, cooldownWindowSec, openWindowSec)
-            ),
+            contextHash: _contextHash(cfg, name, symbol, greenRootC, greenCountC, openSec),
             greenRoot: greenRootC,
             greenCount: greenCountC,
             active: true,
@@ -505,10 +521,23 @@ contract PSPFactory is Ownable2Step {
         emit SpawnReserved(newRoundId, token, controller, hook, staker, registry, hookSalt);
     }
 
-    /// @dev Context of everything a birth depends on. Checked before the
-    ///      first create AND re-checked at wire time, so a mid-flight
-    ///      gameCurve/descriptor change fails closed (ReservationStale)
-    ///      instead of wiring a mismatched set.
+    /// @dev Context of everything a birth depends on. Checked at reserve,
+    ///      before the first create AND re-checked at wire time, so a
+    ///      mid-flight config/descriptor/window/greenlist change fails closed
+    ///      (ReservationStale) instead of wiring a mismatched set.
+    function _contextHash(
+        CurveMath.CurveConfig memory cfg,
+        string memory name,
+        string memory symbol,
+        bytes32 greenRoot,
+        uint256 greenCount,
+        uint64 openSec
+    ) internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(cfg, descriptor, name, symbol, useSine, gameSinePL, sineV3Table, greenRoot, greenCount, cooldownWindowSec, openSec)
+        );
+    }
+
     function _configWithTimings() internal view returns (CurveMath.CurveConfig memory cfg) {
         cfg = gameCurve;
         cfg.timings = roundTimings;
@@ -525,11 +554,18 @@ contract PSPFactory is Ownable2Step {
         }
     }
 
+    /// @dev Open window a reservation commits: the round-1 IBCO takes the
+    ///      genesis window exactly when it has no csv greenlist (one open
+    ///      pool); a csv genesis and every rebirth take the open window.
+    function _openWindowFor(uint128 fromRoundId, uint256 greenCount) internal view returns (uint64) {
+        return fromRoundId == 0 && greenCount == 0 ? genesisOpenWindowSec : openWindowSec;
+    }
+
     /// @dev Rules v4: surviving capital always rolls into the successor's
-    ///      green tranche (no opt-in), so a csv-greenlist genesis — which
-    ///      carries no roll link — may only be reserved while no round
-    ///      exists or after the latest round died with nobody left to roll
-    ///      (Plamen rc1 M-01).
+    ///      green tranche (no opt-in), so a fresh genesis — which carries
+    ///      no roll link — may only be reserved while no round exists or
+    ///      after the latest round died with nobody left to roll (Plamen rc1
+    ///      M-01).
     function _requireGenesisAllowed() internal view {
         Round storage latest = rounds[currentRoundId];
         if (address(latest.token) == address(0)) return;
@@ -544,11 +580,8 @@ contract PSPFactory is Ownable2Step {
     function _birthContracts() internal {
         SpawnReservation storage r = reservation;
         CurveMath.CurveConfig memory cfg = _configWithTimings();
-        if (
-            keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec, openWindowSec)
-            ) != r.contextHash
-        ) {
+        uint64 openSec = _openWindowFor(r.fromRoundId, r.greenCount);
+        if (_contextHash(cfg, r.name, r.symbol, r.greenRoot, r.greenCount, openSec) != r.contextHash) {
             revert ReservationStale();
         }
 
@@ -575,7 +608,7 @@ contract PSPFactory is Ownable2Step {
                     descriptor,
                     stakerDeployer,
                     uint64(cfg.timings & CurveMath.TIMINGS_MASK), // green window
-                    openWindowSec,
+                    openSec,
                     r.greenRoot,
                     r.greenCount,
                     0, // open per-wallet default (10 mixETH) lives in the controller
@@ -636,11 +669,7 @@ contract PSPFactory is Ownable2Step {
     function _birthWire() internal returns (uint256 roundId, address hookAddr) {
         SpawnReservation storage r = reservation;
         CurveMath.CurveConfig memory cfg = _configWithTimings();
-        if (
-            keccak256(
-                abi.encode(cfg, descriptor, r.name, r.symbol, useSine, gameSinePL, sineV3Table, r.greenRoot, r.greenCount, cooldownWindowSec, openWindowSec)
-            ) != r.contextHash
-        ) {
+        if (_contextHash(cfg, r.name, r.symbol, r.greenRoot, r.greenCount, _openWindowFor(r.fromRoundId, r.greenCount)) != r.contextHash) {
             revert ReservationStale();
         }
 
@@ -723,19 +752,7 @@ contract PSPFactory is Ownable2Step {
     ///      fresh entropy). Still gated on the frozen survivor map, so it only
     ///      works after the cooldown; detonate() no longer calls it (rules v4).
     function spawnNextRound(uint256 fromRoundId) external returns (uint256 newRoundId, address hookAddr) {
-        Round storage from = rounds[fromRoundId];
-        if (address(from.token) == address(0)) revert RoundNotFound();
-        if (!from.destroyed) revert RoundNotDestroyed();
-        if (fromRoundId != currentRoundId) revert NotLatestRound();
-        _requireSurvivorsFrozen(fromRoundId);
-        if (gameCurve.zones.length == 0) revert GameConfigUnset();
-
-        newRoundId = currentRoundId + 1;
-        _reserve(
-            uint128(fromRoundId),
-            string.concat(baseName, " ", _itoa(newRoundId)),
-            string.concat(baseSymbol, _itoa(newRoundId))
-        );
+        _reserveRebirth(fromRoundId);
         _birthContracts();
         _birthPeriphery();
         _birthWire();

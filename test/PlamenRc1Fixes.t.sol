@@ -157,7 +157,7 @@ contract PlamenRc1FixesTest is SurvivorGreenlistBase {
 
     function test_L04_OpenWindowChangeMidFlight_FailsClosed() public {
         factory.reserveGenesis(_params());
-        factory.setOpenWindow(uint64(SG_OPEN_SEC + 60));
+        factory.setGenesisOpenWindow(uint64(SG_OPEN_SEC + 60));
         vm.expectRevert(PSPFactory.ReservationStale.selector);
         factory.birthStep();
         assertEq(factory.currentRoundId(), 0, "nothing leaked");
@@ -167,7 +167,10 @@ contract PlamenRc1FixesTest is SurvivorGreenlistBase {
         _birthAll();
         assertEq(factory.currentRoundId(), 1);
         PSPFactory.Round memory r = factory.getRound(1);
-        assertEq(r.controller.OPEN_DURATION(), SG_OPEN_SEC + 60, "re-reserve picks up the new window");
+        assertEq(r.controller.OPEN_DURATION(), SG_OPEN_SEC + 60, "re-reserve picks up the new genesis window");
+        // the rebirth window is a different knob: changing it cannot stale a genesis
+        factory.setOpenWindow(uint64(SG_OPEN_SEC + 120));
+        assertEq(r.controller.OPEN_DURATION(), SG_OPEN_SEC + 60);
     }
 
     // ─────────────── L-08: depositor counters ───────────────

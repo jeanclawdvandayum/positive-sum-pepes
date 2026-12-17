@@ -60,6 +60,7 @@ abstract contract SurvivorGreenlistBase is Test {
             address(this)
         );
         factory.setOpenWindow(uint64(SG_OPEN_SEC));
+        factory.setGenesisOpenWindow(uint64(SG_OPEN_SEC));
         factory.setCooldownWindow(uint64(SG_COOLDOWN_SEC));
         factory.configureSineV3(75_000_000_000_000);
         swapper = new CSwapper(IPoolManager(address(poolManager)), IERC20(address(mixETH)));

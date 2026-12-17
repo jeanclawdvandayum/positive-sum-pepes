@@ -81,6 +81,7 @@ abstract contract GreenlistIbcoBase is Test {
             address(this) // deployerCutTo
         );
         factory.setOpenWindow(uint64(OPEN_SEC));
+        factory.setGenesisOpenWindow(uint64(OPEN_SEC));
         factory.setCooldownWindow(0); // rules v4 harness: instant freeze
         factory.configureSineV3(75_000_000_000_000);
     }

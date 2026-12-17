@@ -97,7 +97,8 @@ contract PredepositWindowTest is Test {
         // rules v3 mainnet defaults: no csv + no previous holders on this
         // genesis round, so the whole window runs as the open phase
         assertEq(controller.GREEN_DURATION(), 1 days, "one-day green default");
-        assertEq(controller.OPEN_DURATION(), 1 days, "one-day open default");
+        assertEq(controller.OPEN_DURATION(), 7 days, "seven-day open default: the initial IBCO has no whitelist");
+        assertEq(factory.genesisOpenWindowSec(), 7 days);
         assertEq(controller.GREEN_PER_WALLET(), 0, "no members: green disabled");
         assertEq(controller.OPEN_PER_WALLET(), 10e18, "open wallet cap");
         assertEq(controller.PREDEPOSIT_CAP(), 1000 ether, "testnet pooled cap");
@@ -204,7 +205,7 @@ contract PredepositWindowTest is Test {
     }
 
     function test_window_CapReachedAllowsNonOwnerLaunchBeforeWindowEnds() public {
-        _openPooled(490e18);
+        _openPooled(990e18);
         _deposit(alice, 10e18 - 1);
         (,,,, bool capReached,,,,,,) = controller.predepositState();
         assertFalse(capReached, "one wei short of the cap");
@@ -274,9 +275,9 @@ contract PredepositWindowTest is Test {
         _deposit(alice, 10e18);
         assertEq(controller.totalPredepositMixETH(), 410e18);
 
-        // fill the remaining pooled headroom exactly (open pool 500), then one wei reverts
-        _openPooled(90e18);
-        assertEq(controller.totalPredepositMixETH(), 500e18);
+        // fill the remaining pooled headroom exactly (one open pool, 1000), then one wei reverts
+        _openPooled(590e18);
+        assertEq(controller.totalPredepositMixETH(), 1000e18);
         mixETH.transfer(bob, 1);
         vm.startPrank(bob);
         mixETH.approve(address(controller), 1);

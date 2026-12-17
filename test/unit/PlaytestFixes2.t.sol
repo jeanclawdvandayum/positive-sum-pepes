@@ -196,10 +196,10 @@ contract PlaytestFixes2 is Test {
         assertEq(symbol, "PSP");
         assertFalse(destroyed);
         // mainnet-default timings (factory constructed with _timings == 0):
-        // rules v3 carries BOTH windows — 1-day green + 1-day open — plus
-        // the vest horizon.
+        // 1-day green, the initial IBCO's 7-day open window (the factory's
+        // genesis knob), plus the vest horizon.
         assertEq(green, 1 days);
-        assertEq(open, 1 days);
+        assertEq(open, 7 days); // the initial IBCO: one open pool, seven-day window
         assertEq(vest, 28 days);
     }
 

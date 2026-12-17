@@ -107,20 +107,24 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     uint256 public totalInitialPSP; // snapshot of PSP minted at launch
     bool public predepositClosed;
 
-    /// @dev Greenlist-IBCO (rules v4, scoopy 2026-10-19 / 2026-11-27): the
-    ///      window splits into GREEN (csv root, per-wallet 500/N) then OPEN
-    ///      (everyone, OPEN_PER_WALLET each, OPEN_POOL_CAP in total). Only
-    ///      the csv genesis round is a 500/500 split: every later round's
-    ///      greenlist is ONE thing: the PREVIOUS round's frozen survivor map
-    ///      (staked positions not exited during the post-detonation cooldown),
-    ///      so its green tranche is however big the roll + greenlist make it.
-    ///      The successor is born only after that map froze (factory
-    ///      reserveSpawn gate), so nobody can green-deposit and exit within
-    ///      the same cooldown. Genesis launch is ONE curve wave — the green
-    ///      pool its cheapest prefix, the open pool the segment above — both
-    ///      inside launchPooledBuy (atomic, so nobody can frontrun between).
+    /// @dev Greenlist-IBCO (rules v4, scoopy 2026-10-19 / 2026-11-27 /
+    ///      2026-12-17): the greenlist is ONE thing — the PREVIOUS round's
+    ///      frozen survivor map (staked positions not exited during the
+    ///      post-detonation cooldown). A successor's window therefore splits
+    ///      into GREEN (survivors, per-wallet 500/N, however big the roll +
+    ///      greenlist make it) then OPEN (everyone, OPEN_PER_WALLET each,
+    ///      OPEN_POOL_CAP in total). The successor is born only after that
+    ///      map froze (factory reserveSpawn gate), so nobody can
+    ///      green-deposit and exit within the same cooldown. The INITIAL IBCO
+    ///      has no whitelist: with no greenlist members the whole window is
+    ///      ONE open pool capped at PREDEPOSIT_CAP (1000 mixETH) — cap or
+    ///      window, whichever is first (scoopy 2026-12-17). A csv root can
+    ///      still seat a round-1 greenlist; no deploy script sets one.
+    ///      Launch is ONE curve wave — the green pool its cheapest prefix,
+    ///      the open pool the segment above — both inside launchPooledBuy
+    ///      (atomic, so nobody can frontrun between).
     uint256 public immutable GREEN_DURATION; // default 1 day
-    uint256 public immutable OPEN_DURATION; // default 1 day
+    uint256 public immutable OPEN_DURATION; // 7 days on the initial IBCO, 1 day after
     /// @notice Keccak Merkle root of the csv greenlist (round 1 only;
     ///         empty = zero root).
     bytes32 public immutable GREEN_ROOT;
@@ -138,12 +142,15 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     ///         factory's cooldownWindowSec (0 = none: survivors may freeze
     ///         the instant the round dies). Governs THIS round's successor.
     uint256 public immutable COOLDOWN_DURATION;
-    /// @notice Total pooled IBCO cap for public deposits. Factory carry is
-    ///         exempt from the check but counts toward the total.
+    /// @notice Total pooled IBCO cap for public deposits — and the whole
+    ///         pool of a round with no greenlist (the initial IBCO). Factory
+    ///         carry is exempt from the check but counts toward the total.
     uint256 public constant PREDEPOSIT_CAP = 1000 ether;
-    /// @notice Total cap of the OPEN tranche in every round: it never takes
-    ///         more than 500 mixETH however small the green tranche is
-    ///         (scoopy 2026-11-27). Factory carry is exempt.
+    /// @notice Total cap of the OPEN tranche beside a green tranche: it
+    ///         never takes more than 500 mixETH however small the green
+    ///         tranche is (scoopy 2026-11-27). A round with no greenlist is
+    ///         one open pool — PREDEPOSIT_CAP alone bounds it. Factory carry
+    ///         is exempt.
     uint256 public constant OPEN_POOL_CAP = 500 ether;
     /// @notice Version 4: greenlist = round-1 csv root, then survivors only.
     uint256 public constant PREDEPOSIT_RULES_VERSION = 4;
@@ -213,12 +220,14 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     // lock, and births the successor. No quorum, no votes, no window.
 
     // ─────────────── Constructor ───────────────
-    /// @dev `_config.timings == 0` → production defaults: 1-day green, 1-day
-    ///      open, 28-day vest, legacy wallet-cap getter 0.
+    /// @dev `_config.timings == 0` → production defaults: 1-day green,
+    ///      28-day vest, legacy wallet-cap getter 0.
     ///      Non-zero: four TIMINGS_WIDTH-bit slots decode verbatim
     ///      (CurveMath.packTimings / packTimingsCapped): [0] green window,
     ///      [1] vest, [2] detonation window (hook-owned), [3] legacy wallet
-    ///      cap. The three timing slots the controller reads must be non-zero —
+    ///      cap. The open window always follows `_openSec` (the factory's
+    ///      open-window knob on every profile; 0 → 1 day). The three timing
+    ///      slots the controller reads must be non-zero —
     ///      a zero slot reverts TimingsIncomplete (2026-08-19 lesson: the
     ///      pre-guard 5x64 layout let a slot truncate to zero silently). The
     ///      wallet-cap slot is exempt (0 is legal); the enforced open-phase
@@ -244,7 +253,6 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
         uint256 t = _config.timings;
         if (t == 0) {
             GREEN_DURATION = 1 days;
-            OPEN_DURATION = 1 days;
             VEST_DURATION = 28 days;
             PREDEPOSIT_CAP_PER_WALLET = 0; // legacy getter; OPEN_PER_WALLET governs
         } else {
@@ -253,7 +261,6 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             // [3] legacy wallet cap (whole mixETH). The layout guard +
             // roundtrip test pin the packing (LESSONS 2026-08-24 / 2026-08-18).
             GREEN_DURATION = t & CurveMath.TIMINGS_MASK; // slot [0] = green
-            OPEN_DURATION = _openSec == 0 ? 1 days : _openSec;
             VEST_DURATION = (t >> CurveMath.TIMINGS_WIDTH) & CurveMath.TIMINGS_MASK;
             PREDEPOSIT_CAP_PER_WALLET =
                 ((t >> (3 * CurveMath.TIMINGS_WIDTH)) & CurveMath.TIMINGS_MASK) * 1e18;
@@ -263,10 +270,11 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             // = VEST_DURATION / 6 truncates to 0 below six seconds and every
             // epoch path panics 0x11 (division by zero), first inside
             // launchPooledBuy, stranding the predeposit pool with no abort.
-            if (GREEN_DURATION == 0 || OPEN_DURATION == 0 || VEST_DURATION < 6) {
+            if (GREEN_DURATION == 0 || VEST_DURATION < 6) {
                 revert TimingsIncomplete();
             }
         }
+        OPEN_DURATION = _openSec == 0 ? 1 days : _openSec;
         // Greenlist sizing (rules v4): round 1 counts csv entries; every
         // later round counts the previous round's FROZEN survivors (birth is
         // gated on the freeze, so the count is final here). N = 0 → no green
@@ -472,7 +480,11 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
             ) {
                 revert WalletCapExceeded();
             }
-            if (totalPredepositMixETH - totalGreenMixETH + mixETHAmount > OPEN_POOL_CAP) revert CapExceeded();
+            // A round with no greenlist (the initial IBCO, or a successor
+            // nobody survived into) is ONE open pool: PREDEPOSIT_CAP alone.
+            if (GREEN_PER_WALLET != 0 && totalPredepositMixETH - totalGreenMixETH + mixETHAmount > OPEN_POOL_CAP) {
+                revert CapExceeded();
+            }
         }
         if (totalPredepositMixETH + mixETHAmount > PREDEPOSIT_CAP) revert CapExceeded();
 
@@ -589,11 +601,12 @@ contract RoundController is IRoundController, Ownable2Step, ReentrancyGuard {
     }
 
     /// @dev Window state, shared by launchPooledBuy and the UI. Full = the
-    ///      total cap, or — once the green window has closed — the open
+    ///      total cap (the whole pool of a no-greenlist round), or — beside a
+    ///      green tranche, once the green window has closed — the open
     ///      tranche at OPEN_POOL_CAP: nothing more can enter either way.
     function _capReached() internal view returns (bool) {
         return totalPredepositMixETH >= PREDEPOSIT_CAP
-            || (phase() != 0 && totalPredepositMixETH - totalGreenMixETH >= OPEN_POOL_CAP);
+            || (GREEN_PER_WALLET != 0 && phase() != 0 && totalPredepositMixETH - totalGreenMixETH >= OPEN_POOL_CAP);
     }
 
     /// @notice IBCO phase: 0 = green, 1 = open, 2 = over.
