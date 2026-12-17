@@ -231,6 +231,14 @@ routers also need completion. Read the successful router receipts, then run
 `DeployReinvestor.s.sol:DeployReinvestor` separately with `PSP_FACTORY`,
 `PSP_ZAPIN`, and `PSP_ROUND=1` set from the completed deployment.
 
+Re-export the original run's window knobs (`PSP_GENESIS_OPEN_SEC`,
+`PSP_GREEN_SEC`, `PSP_OPEN_SEC`, `PSP_COOLDOWN_SEC`, `PSP_VEST_SEC`,
+`PSP_DET_SEC`) before every recovery command: the round validation compares
+the deployed windows against them and reverts on a mismatch. If DeployPSP
+died before its setter calls, set the windows on the factory first
+(`setGenesisOpenWindow`, `setOpenWindow`, `setCooldownWindow`) — the resume
+path re-reserves with whatever the factory holds.
+
 Once all required receipts have succeeded, regenerate the read-only manifest
 and frontend export at new output paths:
 

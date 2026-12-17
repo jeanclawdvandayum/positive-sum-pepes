@@ -27,8 +27,9 @@ is the opt-out. `example.env` is the template; the release test
 **2026-09-07 FRESH BASE SEPOLIA RELEASE PREPARATION.** Use
 [BASE-SEPOLIA-DEPLOY.md](docs/audit/BASE-SEPOLIA-DEPLOY.md) and
 `node scripts/deployment/base-sepolia.mjs --dry-run`. That runbook supersedes
-the historical commands and defaults below. The current profile (rc1) is 1d
-green + 1d open predeposit windows, 28d vest, 1d cooldown, a 10 mixETH
+the historical commands and defaults below. The current profile (rc1) is a
+7-day round-1 IBCO, then 1d green + 1d open predeposit windows, 28d vest, 1d
+cooldown, a 10 mixETH
 open-phase wallet cap and a 1000 mixETH global cap (the initial IBCO's whole
 pool; a rebirth's open tranche caps at 500 beside its survivor green tranche). Predeposits accept positive
 dust; active buys/tickets use 0.005 mixETH and +4:20.
@@ -63,9 +64,10 @@ prepared; the only manual step is filling `example.env` (→ `.env`):
 2. **RETIRED knobs deleted from the env template**: `PSP_VOTE_SEC` (carpet
    governance is gone — the detonation clock replaced it, CLOCK-REDESIGN §4)
    and `PSP_CURVE` (sine-only since 77a528d4). Live knobs (rules v4, see the
-   11-25 entry at the top): `PSP_GREEN_SEC` / `PSP_OPEN_SEC` / `PSP_COOLDOWN_SEC` /
-   `PSP_VEST_SEC` / `PSP_WALLET_CAP_MIX` + `PSP_SINE_PL`; `PSP_PREDEPOSIT_SEC`
-   and the five old `PSP_SINE_*` shape overrides are retired as of 11-25.
+   12-17 entry at the top): `PSP_GENESIS_OPEN_SEC` / `PSP_GREEN_SEC` /
+   `PSP_OPEN_SEC` / `PSP_COOLDOWN_SEC` / `PSP_VEST_SEC` / `PSP_DET_SEC` /
+   `PSP_WALLET_CAP_MIX` + `PSP_SINE_PL`; `PSP_GREEN_CSV`, `PSP_PREDEPOSIT_SEC`
+   and the five old `PSP_SINE_*` shape overrides are retired.
 3. `foundry.toml`: `[profile.base_sepolia]` + `base_sepolia` etherscan entry
    (Etherscan V2 — the one key verifies on 84532/Basescan).
 4. `frontend/.env.basesepolia.example` added (84532 wiring already in

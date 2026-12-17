@@ -40,7 +40,8 @@ node scripts/deployment/base-sepolia.mjs --broadcast --verify \
 results land in the run directory: `manifest.json`, `frontend.env`, receipts,
 `build-info` and the sourcify verification. the plain `forge script` two-pass
 flow (`script/DeployPSP.s.sol`, then `script/DeployReinvestor.s.sol` with the
-real `PSP_FACTORY` / `PSP_ZAPIN`) still works for hand-driven runs; see the
+real `PSP_FACTORY` / `PSP_ZAPIN`) still works for hand-driven runs, provided
+the second pass gets the SAME `PSP_*` window knobs as the first; see the
 script headers.
 
 uses the canonical uniswap v4 PoolManager on base sepolia, a 1:1 testnet
