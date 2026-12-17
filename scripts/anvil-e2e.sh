@@ -118,7 +118,7 @@ sort_pair() { # sort_pair <a> <b> → echoes "low high"
 echo "▪ DeployPSP (PSP_ANVIL=1 PSP_CURVE=$CURVE)"
 DEPLOY_LOG=/tmp/psp-e2e-deploy.log
 PSP_ANVIL=1 PSP_CURVE="$CURVE" \
-PSP_GREEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_VEST_SEC=$VEST_SEC \
+PSP_GREEN_SEC=$PRE_SEC PSP_GENESIS_OPEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_VEST_SEC=$VEST_SEC \
 PSP_COOLDOWN_SEC=0 \
 PSP_WALLET_CAP_MIX=10 \
   forge script DeployPSP --rpc-url "$RPC" --broadcast --private-key "$K_OWNER" 2>&1 | tee "$DEPLOY_LOG" >/dev/null
@@ -138,7 +138,7 @@ if [ -n "$RD_TX" ] && [ "$RD_TX" != "null" ]; then receipt "genesis deployRound 
 # addresses are entropy-salted — the deploying script's sim state diverges
 # from the broadcast, so round-dependent ctor args must come from chain)
 PSP_FACTORY="$FACTORY" PSP_ZAPIN="$ZAPIN" \
-PSP_GREEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_COOLDOWN_SEC=0 \
+PSP_GREEN_SEC=$PRE_SEC PSP_GENESIS_OPEN_SEC=$PRE_SEC PSP_OPEN_SEC=$PRE_SEC PSP_COOLDOWN_SEC=0 \
   forge script DeployReinvestor --rpc-url "$RPC" --broadcast --private-key "$K_OWNER" \
   2>&1 | tee /tmp/psp-e2e-reinvestor.log >/dev/null
 RI_TX=$(jq -r '.transactions[0].hash // empty' broadcast/DeployReinvestor.s.sol/31337/run-latest.json 2>/dev/null)

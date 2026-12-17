@@ -144,11 +144,15 @@ contract BaseSepoliaReleaseTest is Test {
         assertTrue(c.staker.supportsInterface(0x80ac58cd));
         assertEq(c.r.controller.PREDEPOSIT_CAP(), 1000e18);
         assertEq(c.r.controller.PREDEPOSIT_CAP_PER_WALLET(), vm.envOr("PSP_WALLET_CAP_MIX", uint256(0)) * 1e18);
-        // rules v3: the two-window getters (green rides packed slot [0] =
-        // PSP_GREEN_SEC, open rides the factory's openWindowSec =
-        // PSP_OPEN_SEC; 1-day defaults on both paths)
+        // rules v4: the round-1 IBCO has no greenlist and takes the factory's
+        // genesis window (green rides packed slot [0] = PSP_GREEN_SEC for
+        // every later round; open = PSP_OPEN_SEC there)
+        assertEq(address(c.r.controller.PREV_STAKER()), address(0));
+        assertEq(c.r.controller.GREEN_PER_WALLET(), 0);
         assertEq(c.r.controller.GREEN_DURATION(), vm.envOr("PSP_GREEN_SEC", uint256(86400)));
-        assertEq(c.r.controller.OPEN_DURATION(), vm.envOr("PSP_OPEN_SEC", uint256(86400)));
+        assertEq(c.r.controller.OPEN_DURATION(), vm.envOr("PSP_GENESIS_OPEN_SEC", uint256(604800)));
+        assertEq(c.factory.genesisOpenWindowSec(), uint64(vm.envOr("PSP_GENESIS_OPEN_SEC", uint256(604800))));
+        assertEq(c.factory.openWindowSec(), uint64(vm.envOr("PSP_OPEN_SEC", uint256(86400))));
         assertEq(c.r.controller.OPEN_PER_WALLET(), 10e18);
         assertEq(c.r.controller.VEST_DURATION(), vm.envOr("PSP_VEST_SEC", uint256(2419200)));
         assertEq(c.r.hook.detWindow(), vm.envOr("PSP_DET_SEC", uint256(248660)));

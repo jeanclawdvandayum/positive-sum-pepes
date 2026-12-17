@@ -27,13 +27,14 @@ import {StakerDeployer} from "../src/StakerDeployer.sol";
 /// @title DeployPSP
 /// @notice Fresh staged deployment. PSP_TESTNET selects Base Sepolia 84532,
 /// a new free-mint practice mixETH/faucet and a read-only embedded status page.
-/// Testnet profile: 1-day green window + 1-day open window (PSP_GREEN_SEC /
-/// PSP_OPEN_SEC), 1h vest, 4h20m clock, 10 mixETH open-phase wallet cap
-/// (global cap 1000 mixETH). An optional PSP_GREEN_CSV (one address per
-/// line) becomes round 1's merkle greenlist; later rounds add the previous
-/// round's frozen PSP holders trustlessly. PSP_* timing and sine overrides
-/// apply. Run a local fork rehearsal first. Broadcast with --slow, then read
-/// the actual round from the factory in the separate DeployReinvestor pass.
+/// Testnet profile: the round-1 IBCO is one open pool (no whitelist, 1000
+/// mixETH cap, PSP_GENESIS_OPEN_SEC window — cap or window, whichever is
+/// first); every later round is a 1-day green window for the previous
+/// round's survivors (PSP_GREEN_SEC) then a 1-day open window (PSP_OPEN_SEC);
+/// 1h vest, 4h20m clock, 10 mixETH open-phase wallet cap. PSP_* timing and
+/// sine overrides apply. Run a local fork rehearsal first. Broadcast with
+/// --slow, then read the actual round from the factory in the separate
+/// DeployReinvestor pass.
 contract DeployPSP is DeploymentSupport {
     address constant PM_BASE = 0x000000000004444c5dc75cB358380D2e3dE08A90;
 
@@ -43,20 +44,23 @@ contract DeployPSP is DeploymentSupport {
         _validateModes(anvil, testnet);
         // Parse and validate all configuration before spending deployment gas.
         uint128 sinePL = _sinePL();
+        require(
+            bytes(vm.envOr("PSP_GREEN_CSV", string(""))).length == 0,
+            "PSP_GREEN_CSV is retired: the round-1 IBCO has no whitelist"
+        );
         uint256 timings = (testnet || anvil) ? _testnetTimings() : 0;
-        // Greenlist-IBCO (rules v3): two windows + the optional csv. The
-        // green window rides packed timing slot [0] (the old predeposit
-        // slot); the open window is the factory's openWindowSec. The csv
-        // (one address per line) becomes the next round's merkle root —
-        // the other half of the greenlist (previous-round PSP holders)
-        // is read trustlessly at birth.
+        // Greenlist-IBCO (rules v4): the green window rides packed timing
+        // slot [0] (the old predeposit slot); the open window is the
+        // factory's genesisOpenWindowSec for round 1 and openWindowSec for
+        // every rebirth.
         uint256 greenSec = vm.envOr("PSP_GREEN_SEC", uint256(1 days));
         uint256 openSec = vm.envOr("PSP_OPEN_SEC", uint256(1 days));
+        uint256 genesisOpenSec = vm.envOr("PSP_GENESIS_OPEN_SEC", uint256(7 days));
         uint256 cooldownSec = vm.envOr("PSP_COOLDOWN_SEC", uint256(1 days));
         require(greenSec >= 1, "PSP_GREEN_SEC must be positive");
         require(openSec >= 60, "PSP_OPEN_SEC under the factory's 60s floor");
+        require(genesisOpenSec >= 60, "PSP_GENESIS_OPEN_SEC under the factory's 60s floor");
         require(cooldownSec == 0 || cooldownSec >= 60, "PSP_COOLDOWN_SEC under the factory's 60s floor");
-        (bytes32 greenRoot, uint256 greenCount) = _greenCsv();
         string memory htmlPath = _htmlPath(testnet);
         string memory htmlSource = vm.readFile(htmlPath);
         address deployerCut = vm.envOr("PSP_DEPLOYER_CUT_TO", msg.sender);
@@ -156,18 +160,14 @@ contract DeployPSP is DeploymentSupport {
         // from the chain's — read real state from the RPC after broadcast.
         // Fixed budget: block entropy changes the hook-mining work after simulation.
         //
-        // rules v3: the greenlist + open window must land BEFORE the genesis
-        // reservation — _reserve snapshots both into the reservation
-        // (contextHash + the one-shot greenRoot/greenCount fields).
-        if (greenCount != 0) {
-            factory.setNextGreenlist(greenRoot, greenCount);
-            console.log("greenlist csv entries:", greenCount);
-            console.log("greenlist merkle root:");
-            console.logBytes32(greenRoot);
-        }
+        // rules v4: both windows + the cooldown must land BEFORE the genesis
+        // reservation — _reserve snapshots them into the reservation
+        // (contextHash). Round 1 has NO greenlist: one open pool.
+        factory.setGenesisOpenWindow(uint64(genesisOpenSec));
         factory.setOpenWindow(uint64(openSec));
         factory.setCooldownWindow(uint64(cooldownSec));
         console.log("green window (packed slot 0, sec):", greenSec);
+        console.log("genesis IBCO window (sec):", genesisOpenSec);
         console.log("open window (sec):", openSec);
         console.log("cooldown window (sec):", cooldownSec);
         factory.reserveGenesis{gas: GENESIS_RESERVATION_GAS}(_roundParams(timings));
