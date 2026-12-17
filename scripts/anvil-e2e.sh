@@ -102,9 +102,16 @@ receipt() { # receipt <label> <txhash>
 }
 send() { # send <label> <key> <to> [--value eth] <sig> [args...]
   local label=$1 key=$2 to=$3; shift 3
-  local extra=() tx
+  local extra=() gl=() est tx
   if [ "${1:-}" = "--value" ]; then extra=(--value "$2"); shift 2; fi
-  tx=$(cast send "$to" "$@" ${extra[@]+"${extra[@]}"} --rpc-url "$RPC" --private-key "$key" --json 2>/tmp/psp-e2e-send-err.log | jq -r '.transactionHash // empty') || true
+  # The first curve buy is a 5-deep nested call (zap -> unlock -> swap ->
+  # hook -> staker) whose deepest frame is starved by the 63/64 rule, and its
+  # cost rises ~12k per vesting epoch since launch: a tx sent with the bare
+  # estimate as its limit dies "out of gas" whenever it lands one epoch later
+  # than the estimate did (2026-12-17: 2 of 5 runs). Estimate, then add 25 %.
+  est=$(cast estimate "$to" "$@" ${extra[@]+"${extra[@]}"} --rpc-url "$RPC" --private-key "$key" 2>/dev/null | grep -oE '[0-9]{5,}' | head -1 || true)
+  [ -n "${est:-}" ] && gl=(--gas-limit $(( est * 5 / 4 )))
+  tx=$(cast send "$to" "$@" ${extra[@]+"${extra[@]}"} ${gl[@]+"${gl[@]}"} --rpc-url "$RPC" --private-key "$key" --json 2>/tmp/psp-e2e-send-err.log | jq -r '.transactionHash // empty') || true
   if [ -z "$tx" ] || [ "$tx" = "null" ]; then
     echo "✗ send failed: $label"; cat /tmp/psp-e2e-send-err.log; exit 1
   fi
